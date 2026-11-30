@@ -17,6 +17,7 @@ public class UserServiceTests
 
     private readonly Mock<IUserRepository> _users = new();
     private readonly Mock<IRoleRepository> _roles = new();
+    private readonly Mock<ISessionRepository> _sessions = new();
     private readonly Mock<IPasswordHasher> _hasher = new();
     private readonly UserService _service;
 
@@ -30,7 +31,7 @@ public class UserServiceTests
             .ReturnsAsync((IEnumerable<string> names, CancellationToken _) =>
                 Role.Defined.Where(r => names.Contains(r.Name)).ToList());
 
-        _service = new UserService(_users.Object, _roles.Object, _hasher.Object, NullLogger<UserService>.Instance);
+        _service = new UserService(_users.Object, _roles.Object, _sessions.Object, _hasher.Object, NullLogger<UserService>.Instance);
     }
 
     private static User ExistingUser(params Role[] roles) => new()
@@ -176,6 +177,28 @@ public class UserServiceTests
 
         Assert.Equal(ErrorCode.EmailAlreadyInUse, result.Error);
         _users.Verify(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
+        _sessions.Verify(s => s.RevokeAllForUserAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Update_RevokesAllSessionsOfTheUser_BeforeSaving()
+    {
+        var user = ExistingUser(Customer);
+        GivenUser(user);
+        var calls = new List<string>();
+        _sessions
+            .Setup(s => s.RevokeAllForUserAsync(user.Id, It.IsAny<CancellationToken>()))
+            .Callback(() => calls.Add("revoke"));
+        _users
+            .Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()))
+            .Callback(() => calls.Add("save"));
+
+        var request = new UpdateUserRequest { Name = "Maria", Email = user.Email, Roles = [Role.Names.Customer] };
+        var result = await _service.UpdateAsync(user.Id, request);
+
+        Assert.True(result.IsSuccess);
+        // Revoking before the single SaveChanges stores both changes together.
+        Assert.Equal(["revoke", "save"], calls);
     }
 
     [Fact]
@@ -228,6 +251,7 @@ public class UserServiceTests
 
         Assert.True(result.IsSuccess);
         Assert.True(user.IsDeleted);
+        _sessions.Verify(s => s.RevokeAllForUserAsync(user.Id, It.IsAny<CancellationToken>()), Times.Once);
         _users.Verify(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Once);
     }
 
@@ -238,5 +262,6 @@ public class UserServiceTests
 
         Assert.Equal(ErrorCode.UserNotFound, result.Error);
         _users.Verify(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
+        _sessions.Verify(s => s.RevokeAllForUserAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 }

@@ -11,6 +11,11 @@ public sealed class UserRepository(AppDbContext dbContext) : IUserRepository
             .Include(u => u.Roles)
             .FirstOrDefaultAsync(u => u.Id == id, cancellationToken);
 
+    public Task<User?> GetByEmailAsync(string email, CancellationToken cancellationToken = default) =>
+        dbContext.Users
+            .Include(u => u.Roles)
+            .FirstOrDefaultAsync(u => u.Email == email, cancellationToken);
+
     public async Task<(IReadOnlyList<User> Items, int Total)> ListAsync(
         string? search, int skip, int take, CancellationToken cancellationToken = default)
     {

@@ -9,6 +9,7 @@ namespace ticketing_platform.Services;
 public sealed class UserService(
     IUserRepository userRepository,
     IRoleRepository roleRepository,
+    ISessionRepository sessionRepository,
     IPasswordHasher passwordHasher,
     ILogger<UserService> logger) : IUserService
 {
@@ -39,7 +40,7 @@ public sealed class UserService(
     public async Task<ServiceResult<UserResponse>> CreateAsync(
         CreateUserRequest request, CancellationToken cancellationToken = default)
     {
-        var email = NormalizeEmail(request.Email);
+        var email = EmailNormalizer.Normalize(request.Email);
 
         if (await userRepository.EmailExistsAsync(email, cancellationToken: cancellationToken))
         {
@@ -77,7 +78,7 @@ public sealed class UserService(
             return ServiceResult<UserResponse>.Failure(ErrorCode.UserNotFound);
         }
 
-        var email = NormalizeEmail(request.Email);
+        var email = EmailNormalizer.Normalize(request.Email);
 
         if (await userRepository.EmailExistsAsync(email, exceptUserId: id, cancellationToken))
         {
@@ -106,6 +107,10 @@ public sealed class UserService(
         }
 
         userRepository.MarkUpdated(user);
+
+        // The cookie holds the old roles and email, so the user has to log in again.
+        await sessionRepository.RevokeAllForUserAsync(user.Id, cancellationToken);
+
         await userRepository.SaveChangesAsync(cancellationToken);
 
         logger.LogInformation("User {UserId} updated", user.Id);
@@ -122,6 +127,7 @@ public sealed class UserService(
         }
 
         user.IsDeleted = true;
+        await sessionRepository.RevokeAllForUserAsync(user.Id, cancellationToken);
         await userRepository.SaveChangesAsync(cancellationToken);
 
         logger.LogInformation("User {UserId} deleted", user.Id);
@@ -149,6 +155,4 @@ public sealed class UserService(
 
         return roles.Count == requested.Count ? roles : null;
     }
-
-    private static string NormalizeEmail(string email) => email.Trim().ToLowerInvariant();
 }

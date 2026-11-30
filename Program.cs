@@ -1,5 +1,7 @@
 using System.Reflection;
 using System.Text.Json;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using ticketing_platform.Common;
@@ -29,8 +31,42 @@ builder.Services.AddDbContext<AppDbContext>(options =>
 
 builder.Services.AddScoped<IUserRepository, UserRepository>();
 builder.Services.AddScoped<IRoleRepository, RoleRepository>();
+builder.Services.AddScoped<ISessionRepository, SessionRepository>();
 builder.Services.AddScoped<IUserService, UserService>();
+builder.Services.AddScoped<IAuthService, AuthService>();
 builder.Services.AddSingleton<IPasswordHasher, BCryptPasswordHasher>();
+
+var authSection = builder.Configuration.GetSection(AuthSettings.SectionName);
+builder.Services.Configure<AuthSettings>(authSection);
+var authSettings = authSection.Get<AuthSettings>() ?? new AuthSettings();
+
+// The keys that encrypt the auth cookie live in the database. Otherwise a restart (or a second
+// instance) would use new keys and every user would be logged out.
+builder.Services
+    .AddDataProtection()
+    .SetApplicationName("ticketing-platform")
+    .PersistKeysToDbContext<AppDbContext>();
+
+builder.Services.AddScoped<SessionCookieEvents>();
+builder.Services
+    .AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
+    .AddCookie(options =>
+    {
+        options.Cookie.Name = "ticketing.session";
+        options.Cookie.HttpOnly = true;
+        options.Cookie.SameSite = SameSiteMode.Lax;
+        // Plain http is only allowed in development, so the "http" launch profile keeps working.
+        options.Cookie.SecurePolicy = builder.Environment.IsDevelopment()
+            ? CookieSecurePolicy.SameAsRequest
+            : CookieSecurePolicy.Always;
+
+        // Absolute expiration: the session ends SessionLifetime after login, however much it's used.
+        options.ExpireTimeSpan = authSettings.SessionLifetime;
+        options.SlidingExpiration = false;
+
+        // Checks the session in the database on every request and answers 401/403 as ErrorResponse.
+        options.EventsType = typeof(SessionCookieEvents);
+    });
 
 builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
 // Required by UseExceptionHandler(); GlobalExceptionHandler writes the actual response.
@@ -72,6 +108,7 @@ if (app.Environment.IsDevelopment())
 
 app.UseHttpsRedirection();
 
+app.UseAuthentication();
 app.UseAuthorization();
 
 app.MapControllers();

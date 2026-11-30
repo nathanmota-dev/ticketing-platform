@@ -23,10 +23,10 @@ public interface IUserService
     /// <summary>
     /// Replaces a user's name, email and roles, and the password when one is given.
     /// Fails with <see cref="ErrorCode.UserNotFound"/>, <see cref="ErrorCode.EmailAlreadyInUse"/>
-    /// or <see cref="ErrorCode.InvalidRoles"/>.
+    /// or <see cref="ErrorCode.InvalidRoles"/>. Revokes every session of the user, so they have to log in again.
     /// </summary>
     Task<ServiceResult<UserResponse>> UpdateAsync(Guid id, UpdateUserRequest request, CancellationToken cancellationToken = default);
 
-    /// <summary>Soft deletes a user. Fails with <see cref="ErrorCode.UserNotFound"/>.</summary>
+    /// <summary>Soft deletes a user and revokes their sessions. Fails with <see cref="ErrorCode.UserNotFound"/>.</summary>
     Task<ServiceResult> DeleteAsync(Guid id, CancellationToken cancellationToken = default);
 }
