@@ -1,0 +1,27 @@
+namespace ticketing_platform.Common;
+
+/// <summary>
+/// Single source of truth for how each <see cref="ErrorCode"/> is exposed over HTTP.
+/// Services only return an <see cref="ErrorCode"/>; the controller layer looks up the
+/// status code and message here, so services never depend on HTTP.
+/// </summary>
+public static class ErrorCatalog
+{
+    private static readonly Dictionary<ErrorCode, ErrorDefinition> Definitions = new()
+    {
+        [ErrorCode.InvalidParameters] = new(StatusCodes.Status400BadRequest, "One or more fields are invalid."),
+        [ErrorCode.Conflict] = new(StatusCodes.Status409Conflict, "The request conflicts with existing data."),
+        [ErrorCode.UserNotFound] = new(StatusCodes.Status404NotFound, "User not found."),
+        [ErrorCode.EmailAlreadyInUse] = new(StatusCodes.Status409Conflict, "Email is already in use."),
+        [ErrorCode.InvalidRoles] = new(StatusCodes.Status400BadRequest, "One or more roles don't exist."),
+        [ErrorCode.InternalError] = new(StatusCodes.Status500InternalServerError, "An unexpected error occurred."),
+    };
+
+    public static ErrorDefinition Get(ErrorCode code) =>
+        Definitions.TryGetValue(code, out var definition)
+            ? definition
+            : Definitions[ErrorCode.InternalError];
+}
+
+/// <summary>HTTP status code and default message for an <see cref="ErrorCode"/>.</summary>
+public sealed record ErrorDefinition(int StatusCode, string Message);

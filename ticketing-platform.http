@@ -4,3 +4,44 @@ GET {{ticketing_platform_HostAddress}}/api/health
 Accept: application/json
 
 ###
+
+### Users ------------------------------------------------------------------
+
+# @name createUser
+POST {{ticketing_platform_HostAddress}}/api/users
+Content-Type: application/json
+
+{
+  "name": "Maria Silva",
+  "email": "maria@example.com",
+  "password": "s3nha-forte",
+  "roles": ["customer"]
+}
+
+###
+
+GET {{ticketing_platform_HostAddress}}/api/users?search=maria&page=1&pageSize=20
+Accept: application/json
+
+###
+
+GET {{ticketing_platform_HostAddress}}/api/users/{{createUser.response.body.$.id}}
+Accept: application/json
+
+###
+
+# Password is optional: leave it out to keep the current one.
+PUT {{ticketing_platform_HostAddress}}/api/users/{{createUser.response.body.$.id}}
+Content-Type: application/json
+
+{
+  "name": "Maria Souza",
+  "email": "maria@example.com",
+  "roles": ["customer", "organizer"]
+}
+
+###
+
+DELETE {{ticketing_platform_HostAddress}}/api/users/{{createUser.response.body.$.id}}
+
+###
