@@ -1,0 +1,205 @@
+---
+name: api-patterns
+description: Conventions of the ticketing-platform API (ASP.NET Core 10). Load before adding or changing an endpoint, controller, service, repository, DTO, model, error code, migration or test, so new code matches the existing layers, Swagger docs, status codes and error format without searching the codebase.
+---
+
+# ticketing-platform API patterns
+
+Follow these rules for every new or changed endpoint. The reference implementation is the
+users CRUD (`Controllers/UsersController.cs`) and auth (`Controllers/AuthController.cs`).
+
+## Layout and request flow
+
+```
+Controller  ->  Service  ->  Repository  ->  AppDbContext (EF Core, PostgreSQL)
+   HTTP         rules,        queries,
+   only         ServiceResult SaveChanges
+```
+
+| Folder | Holds |
+|---|---|
+| `Controllers/` | One controller per resource, all inherit `ApiControllerBase`. |
+| `Services/` | `IXService` + `XService` business rules. `Services/Security/` holds hashing, cookie events, claims, auth settings. |
+| `Repositories/` | `IXRepository` + `XRepository` data access. |
+| `Models/` | EF entities. |
+| `DTOs/` | Request/response classes, one file per feature (`UserDtos.cs`, `AuthDtos.cs`). Also `ErrorResponse`, `PagedResponse<T>`. |
+| `Common/` | `ErrorCode`, `ErrorCatalog`, `ServiceResult`, `GlobalExceptionHandler`, small helpers (`EmailNormalizer`). |
+| `Data/` | `AppDbContext`, settings, `Migrations/`. |
+| `Docs/` | Design notes in Portuguese (`autenticacao.md`, `roles-e-autorizacao.md`). |
+| `tests/TicketingPlatform.Tests/` | xUnit + Moq, mirrors the folders above. |
+
+Namespaces follow folders under the root `ticketing_platform` (e.g. `ticketing_platform.Services.Security`).
+Every new service/repository is registered in `Program.cs` as **scoped** (`AddScoped<IX, X>()`).
+
+## Controllers
+
+```csharp
+/// <summary>
+/// Create, read, update and delete events.
+/// </summary>
+[Route("api/events")]
+[Tags("Events")]
+public sealed class EventsController(IEventService eventService) : ApiControllerBase
+{
+    /// <summary>
+    /// Gets an event by id.
+    /// </summary>
+    /// <param name="id">Event id.</param>
+    /// <param name="cancellationToken"></param>
+    /// <response code="200">The event.</response>
+    /// <response code="404">No event with this id (<c>EventNotFound</c>).</response>
+    [HttpGet("{id:guid}")]
+    [ProducesResponseType<EventResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ErrorResponse>(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<EventResponse>> GetById(Guid id, CancellationToken cancellationToken)
+    {
+        var result = await eventService.GetByIdAsync(id, cancellationToken);
+        return FromResult(result, ev => Ok(ev));
+    }
+}
+```
+
+Rules:
+- `sealed`, primary constructor, inherit `ApiControllerBase` (it adds `[ApiController]` and `[Produces("application/json")]`).
+- Explicit route `api/<plural-resource>` and a `[Tags("...")]` for Swagger grouping. Use route constraints (`{id:guid}`).
+- Actions are thin: call one service method, then `FromResult(result, onSuccess)`. No business logic, no try/catch.
+- Use `Error(ErrorCode.X)` (from `ApiControllerBase`) to answer an error directly.
+- Always take a `CancellationToken` and pass it down.
+- Bodies use `[FromBody]`, query strings use a `[FromQuery] XQuery` DTO.
+- Success results: `Ok(x)` 200, `CreatedAtAction(nameof(GetById), new { id }, x)` 201 (add the controller name when it's another controller, e.g. `"Users"`), `NoContent()` 204.
+- Auth: `[Authorize]` for logged-in routes, `[AllowAnonymous]` for public ones in an auth-protected controller. Read the caller with `SessionClaims.GetUserId(User)` / `GetSessionId(User)`.
+- The controller is the only layer that touches `HttpContext` (sign-in/out, IP, headers).
+
+## Swagger documentation (required on every action)
+
+Swagger reads the XML comments (`GenerateDocumentationFile` in the csproj; warnings 1591/1573 are muted).
+Each action needs:
+- `<summary>`: one or two sentences, what it does plus any side effect (e.g. "revokes every session").
+- `<param>` for each parameter. `cancellationToken` gets an empty one.
+- One `<response code="...">` per status code. For errors, name the error code in `<c>...</c>`: `Invalid fields (<c>InvalidParameters</c>).`
+- One `[ProducesResponseType]` per status, matching the `<response>` list: `ProducesResponseType<TDto>(...)` for success bodies, `ProducesResponseType<ErrorResponse>(...)` for errors, plain `ProducesResponseType(204)` when there's no body.
+- Routes with `[Authorize]` also document `401` (`<c>Unauthorized</c>`).
+
+The controller class gets a `<summary>` too. Comments are written in English.
+
+## Status codes and errors
+
+Error body (`DTOs/ErrorResponse.cs`), the same for every error:
+
+```json
+{ "code": "UserNotFound", "message": "User not found.", "errors": { "email": ["..."] } }
+```
+
+`errors` only appears for `InvalidParameters`. It's filled automatically from DataAnnotations
+by the `InvalidModelStateResponseFactory` in `Program.cs` (camelCase field names).
+
+| Status | When | Error codes |
+|---|---|---|
+| 200 | GET, PUT, login | |
+| 201 | POST that creates, with `Location` | |
+| 204 | DELETE, logout | |
+| 400 | Validation or bad references | `InvalidParameters`, `InvalidRoles` |
+| 401 | No valid session, wrong credentials | `Unauthorized`, `InvalidCredentials` |
+| 403 | Logged in but not allowed | `Forbidden` |
+| 404 | Resource missing (soft-deleted counts as missing) | `UserNotFound` |
+| 409 | Conflicts with existing data | `EmailAlreadyInUse`, `Conflict` |
+| 500 | Unexpected exception | `InternalError` |
+
+Adding an error:
+1. Add it to `Common/ErrorCode.cs` with a `<summary>`, in the right range: `1xxx` generic, `2xxx` users, `3xxx` auth. Start a new thousand for a new domain (e.g. `4xxx` events).
+2. Map it in `Common/ErrorCatalog.cs` to a status and a short English message. The catalog is the only place that knows the HTTP status.
+3. `ErrorCatalogTests` checks every code has an entry.
+
+Other sources of errors (no code needed in controllers):
+- `GlobalExceptionHandler`: unique-constraint race → `409 Conflict`; anything else → `500 InternalError` (logged, message never sent).
+- `SessionCookieEvents`: missing/revoked session → `401 Unauthorized`; access denied → `403 Forbidden`. Never a redirect.
+
+## Services
+
+```csharp
+public sealed class EventService(IEventRepository eventRepository, ILogger<EventService> logger) : IEventService
+{
+    public async Task<ServiceResult<EventResponse>> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
+    {
+        var ev = await eventRepository.GetByIdAsync(id, cancellationToken);
+        return ev is null
+            ? ServiceResult<EventResponse>.Failure(ErrorCode.EventNotFound)
+            : ServiceResult<EventResponse>.Success(EventResponse.From(ev));
+    }
+}
+```
+
+- Expected failures return `ServiceResult.Failure(ErrorCode.X)` / `ServiceResult<T>.Failure(...)`; never throw for them. Exceptions are only for bugs and infrastructure errors.
+- Services return DTOs, never entities, and never reference HTTP types.
+- The interface documents each method with `<summary>` listing the error codes it can fail with: `Fails with <see cref="ErrorCode.UserNotFound"/>.`
+- Normalize input before use (`EmailNormalizer.Normalize`, `Trim()`).
+- Log state changes with structured ids: `logger.LogInformation("User {UserId} created", user.Id);`. Never log passwords, hashes, cookies or emails of failed logins.
+- Reuse other services instead of duplicating rules (e.g. `AuthService.RegisterAsync` calls `IUserService.CreateAsync`).
+- Changes that affect who the user is (roles, email, password, delete) must revoke sessions with `ISessionRepository.RevokeAllForUserAsync` before the `SaveChangesAsync`.
+
+## Repositories
+
+- Interface with a `<summary>` per method; the class is `sealed` and takes `AppDbContext` in the primary constructor.
+- Reads return entities or null; list reads use `AsNoTracking()`, stable ordering (`OrderBy(...).ThenBy(u => u.Id)`) and return `(Items, Total)` for pagination.
+- `Include` the navigations the DTO needs (e.g. `Include(u => u.Roles)`).
+- Writes (`Add`, field changes, `MarkUpdated`) are only persisted by `SaveChangesAsync`. Several repositories share the scoped DbContext, so one `SaveChangesAsync` commits all of them together.
+- Text search uses `EF.Functions.ILike` with `EscapeLikePattern`.
+
+## Models and database
+
+- Entities that need audit and soft delete inherit `BaseEntity` (`CreatedAt`, `UpdatedAt`, `IsDeleted`, `DeletedAt`). `AppDbContext.SaveChangesAsync` fills the timestamps; don't set them by hand.
+- Ids: `Guid Id { get; set; } = Guid.CreateVersion7();` (lookup tables like `Role` use fixed `int` ids seeded with `HasData`).
+- Soft delete: `HasQueryFilter(e => !e.IsDeleted)` and set `IsDeleted = true` instead of removing. Unique indexes on soft-deleted tables use `.HasFilter("is_deleted = false")`. Children of a filtered entity get a matching filter (see `UserSession`).
+- Configure each entity in `AppDbContext.OnModelCreating` (keys, max lengths, indexes, relationships). Tables and columns are snake_case automatically (`UseSnakeCaseNamingConvention`).
+- Strings have explicit max lengths that match the DTO validation.
+- Migrations: `dotnet tool restore`, then `dotnet ef migrations add <PascalCaseName> --output-dir Data/Migrations`, review the `Up` method, `dotnet ef database update`.
+
+## DTOs
+
+```csharp
+/// <summary>
+/// Body of <c>POST /api/events</c>.
+/// </summary>
+public sealed class CreateEventRequest
+{
+    /// <example>Rock in Rio</example>
+    [Required, StringLength(200)]
+    public string Name { get; init; } = string.Empty;
+}
+
+/// <summary>
+/// An event as returned by the API.
+/// </summary>
+public sealed class EventResponse
+{
+    public required Guid Id { get; init; }
+    public required string Name { get; init; }
+
+    public static EventResponse From(Event ev) => new() { Id = ev.Id, Name = ev.Name };
+}
+```
+
+- `sealed class`, `init` properties. Names: `CreateXRequest`, `UpdateXRequest`, `XQuery` (query string), `XResponse`.
+- Requests: DataAnnotations for validation (`[Required]`, `[StringLength]`, `[EmailAddress]`, `[Range]`, `[MinLength]`), default `string.Empty` / `[]`, and an `<example>` tag on each property for Swagger. Use `<summary>` to explain non-obvious rules ("Between 8 and 72 characters (72 is the BCrypt limit).").
+- Responses: `required` properties and a static `From(entity)` mapper. Never expose secrets (`PasswordHash`). Collections are sorted for stable output.
+- Pagination: `XQuery` with `Page` (`[Range(1, int.MaxValue)]`, default 1) and `PageSize` (`[Range(1, 100)]`, default 20), answered with `PagedResponse<T>`.
+- Unknown JSON fields are ignored, so a request DTO without a field is how you stop clients from setting it (e.g. `RegisterRequest` has no `Roles`).
+
+## Tests
+
+- `tests/TicketingPlatform.Tests/<Folder>/<Class>Tests.cs`, xUnit + Moq, no database.
+- **Service tests** cover business rules: mock repositories, assert the result and `Verify` saves (`Times.Once` on success, `Times.Never` on failure).
+- **Controller tests** only check the HTTP mapping: mock the service, assert the `ActionResult` type, status code and `ErrorResponse.Code`. For sign-in/out, put a mocked `IAuthenticationService` in `HttpContext.RequestServices`.
+- Name tests `Method_Outcome_Condition` (`Create_FailsWithEmailAlreadyInUse_AndDoesNotSave`), group them with `// ---- Create ----` comments, and use `[Theory]` + `[InlineData]` for variations.
+- Run `dotnet test` from the repository root.
+
+## Checklist for a new endpoint
+
+1. DTOs in `DTOs/<Feature>Dtos.cs` with validation and `<example>` tags.
+2. Error codes in `ErrorCode` + `ErrorCatalog` if needed.
+3. Entity + `AppDbContext` config + migration if the schema changes.
+4. Repository interface/implementation; register it in `Program.cs`.
+5. Service interface (documenting its error codes) and implementation returning `ServiceResult`; register it.
+6. Controller action with full XML docs, one `ProducesResponseType` per status, and the right `[Authorize]`/`[AllowAnonymous]`.
+7. Service and controller tests; `dotnet build` with no new warnings and `dotnet test` green.
+8. Update `Docs/` when the behavior or a decision changes. Add manual test requests as a new folder in the Postman collection, not in `ticketing-platform.http`.
