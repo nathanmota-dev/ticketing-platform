@@ -12,6 +12,12 @@ public enum ErrorCode
     /// <summary>The request conflicts with the current state of a resource.</summary>
     Conflict = 1001,
 
+    /// <summary>The route needs a logged-in user and the request has no valid session.</summary>
+    Unauthorized = 1002,
+
+    /// <summary>The logged-in user isn't allowed to call the route.</summary>
+    Forbidden = 1003,
+
     /// <summary>No user exists with the given id.</summary>
     UserNotFound = 2000,
 
@@ -20,6 +26,9 @@ public enum ErrorCode
 
     /// <summary>One or more of the given roles don't exist.</summary>
     InvalidRoles = 2002,
+
+    /// <summary>The email doesn't exist or the password is wrong. The API doesn't say which.</summary>
+    InvalidCredentials = 3000,
 
     /// <summary>An unexpected error happened on the server.</summary>
     InternalError = 9000

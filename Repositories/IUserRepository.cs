@@ -11,6 +11,10 @@ public interface IUserRepository
     /// <summary>Gets a user with their roles, or null if it doesn't exist.</summary>
     Task<User?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
 
+    /// <summary>Gets a user with their roles by email, or null if it doesn't exist.</summary>
+    /// <param name="email">Already normalized (trimmed and lowercase).</param>
+    Task<User?> GetByEmailAsync(string email, CancellationToken cancellationToken = default);
+
     /// <summary>Gets one page of users with their roles, ordered by name.</summary>
     /// <param name="search">Partial, case-insensitive match on name or email. Null or empty returns all.</param>
     Task<(IReadOnlyList<User> Items, int Total)> ListAsync(

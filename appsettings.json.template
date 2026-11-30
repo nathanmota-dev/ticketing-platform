@@ -6,6 +6,9 @@
     "Username": "ticketing",
     "Password": "change-me"
   },
+  "Auth": {
+    "SessionLifetime": "3.00:00:00"
+  },
   "Logging": {
     "LogLevel": {
       "Default": "Information",

@@ -20,6 +20,7 @@ public abstract class ApiControllerBase : ControllerBase
     protected ActionResult FromResult(ServiceResult result, Func<ActionResult> onSuccess) =>
         result.IsSuccess ? onSuccess() : Error(result.Error!.Value);
 
-    private ObjectResult Error(ErrorCode code) =>
+    /// <summary>Returns the HTTP status and <see cref="ErrorResponse"/> mapped to <paramref name="code"/>.</summary>
+    protected ObjectResult Error(ErrorCode code) =>
         StatusCode(ErrorCatalog.Get(code).StatusCode, ErrorResponse.From(code));
 }

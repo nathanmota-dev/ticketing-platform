@@ -19,7 +19,7 @@ As roles ficam em `Models/Role.cs` (`Role.Defined` e `Role.Names`). A migration 
 **Hoje qualquer pessoa cria ou edita um user com qualquer role, inclusive `admin`.**
 
 - `POST /api/users` e `PUT /api/users/{id}` só checam se o nome da role existe (`ResolveRolesAsync` em `Services/UserService.cs`).
-- Não existe login ainda, então a API não sabe quem está chamando.
+- O login já existe (ver `Docs/autenticacao.md`), mas as rotas de `/api/users` ainda não exigem login nem checam a role de quem chama.
 - Isso precisa estar fechado antes de a API ficar exposta.
 
 ### Onde mexer quando fizermos a autorização

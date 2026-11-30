@@ -1,13 +1,22 @@
+using Microsoft.AspNetCore.DataProtection.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
 using ticketing_platform.Models;
 
 namespace ticketing_platform.Data;
 
-public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(options)
+/// <summary>
+/// Also stores the ASP.NET Data Protection keys that encrypt the auth cookie, so cookies
+/// stay valid when the app restarts or runs on more than one instance.
+/// </summary>
+public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(options), IDataProtectionKeyContext
 {
     public DbSet<User> Users => Set<User>();
 
     public DbSet<Role> Roles => Set<Role>();
+
+    public DbSet<UserSession> UserSessions => Set<UserSession>();
+
+    public DbSet<DataProtectionKey> DataProtectionKeys => Set<DataProtectionKey>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -39,6 +48,23 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             role.Property(r => r.Description).HasMaxLength(200);
             role.HasIndex(r => r.Name).IsUnique();
             role.HasData(Role.Defined.Select(r => new { r.Id, r.Name, r.Description }));
+        });
+
+        modelBuilder.Entity<UserSession>(session =>
+        {
+            session.HasKey(s => s.Id);
+            session.Property(s => s.IpAddress).HasMaxLength(45);
+            session.Property(s => s.UserAgent).HasMaxLength(512);
+
+            session.HasOne(s => s.User)
+                .WithMany()
+                .HasForeignKey(s => s.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            session.HasIndex(s => s.UserId);
+
+            // Matches the filter on User: sessions of a deleted user are never returned.
+            session.HasQueryFilter(s => !s.User.IsDeleted);
         });
     }
 
