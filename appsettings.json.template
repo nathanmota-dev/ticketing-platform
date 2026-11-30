@@ -1,0 +1,16 @@
+{
+  "Database": {
+    "Host": "localhost",
+    "Port": 5432,
+    "Name": "ticketing_platform",
+    "Username": "ticketing",
+    "Password": "change-me"
+  },
+  "Logging": {
+    "LogLevel": {
+      "Default": "Information",
+      "Microsoft.AspNetCore": "Warning"
+    }
+  },
+  "AllowedHosts": "*"
+}

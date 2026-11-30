@@ -1,14 +1,24 @@
 using Microsoft.AspNetCore.Mvc;
+using ticketing_platform.Data;
 
 namespace ticketing_platform.Controllers;
 
 [ApiController]
-[Route("api/health")]
-public class HealthController : ControllerBase
+[Route("api/[controller]")]
+public class HealthController(AppDbContext dbContext) : ControllerBase
 {
     [HttpGet]
-    public IActionResult Get()
+    public async Task<IActionResult> Get(CancellationToken cancellationToken)
     {
-        return Ok(new { status = "Healthy", timestamp = DateTime.UtcNow });
+        var databaseHealthy = await dbContext.Database.CanConnectAsync(cancellationToken);
+
+        var response = new
+        {
+            status = databaseHealthy ? "Healthy" : "Unhealthy",
+            database = databaseHealthy ? "Connected" : "Unreachable",
+            timestamp = DateTime.UtcNow
+        };
+
+        return databaseHealthy ? Ok(response) : StatusCode(StatusCodes.Status503ServiceUnavailable, response);
     }
 }
