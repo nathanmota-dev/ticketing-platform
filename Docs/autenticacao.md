@@ -14,6 +14,9 @@
 | `POST /api/auth/login` | não | Confere email e senha, cria a sessão e devolve o cookie `ticketing.session`. |
 | `POST /api/auth/logout` | sim | Revoga a sessão no banco e apaga o cookie. |
 | `GET /api/auth/me` | sim | Devolve o user logado. |
+| `PUT /api/auth/me` | sim | O user muda o próprio nome, email e senha (sem roles). Para trocar a senha, precisa da senha atual. |
+
+As outras rotas da API também exigem login, por causa da fallback policy, e as de `/api/users` são só para admin. Ver `Docs/roles-e-autorizacao.md`.
 
 Login errado devolve sempre `401 InvalidCredentials`, seja o email inexistente ou a senha errada. Quando o email não existe, a API compara a senha com um hash BCrypt fixo mesmo assim, para o tempo de resposta não revelar quais emails estão cadastrados.
 
@@ -63,14 +66,15 @@ O tempo de sessão pode ser mudado em `Auth:SessionLifetime` no `appsettings.jso
 | Evento | Efeito |
 |---|---|
 | `POST /api/auth/logout` | Revoga a sessão atual. |
-| `PUT /api/users/{id}` | Revoga **todas** as sessões do user, porque o cookie guarda nome, email e roles antigos. |
+| `PUT /api/users/{id}` | Revoga **todas** as sessões do user, porque o cookie guarda nome e email antigos. |
+| `PUT /api/users/{id}/roles` | Revoga **todas** as sessões do user, porque o cookie guarda as roles antigas. As roles novas valem no próximo login. |
+| `PUT /api/auth/me` | Revoga as **outras** sessões do user. A sessão atual continua, e o cookie dela é reemitido com os dados novos e a mesma expiração. |
 | `DELETE /api/users/{id}` | Revoga **todas** as sessões do user. |
 
 A revogação e a alteração do user são gravadas no mesmo `SaveChanges`: ou as duas acontecem, ou nenhuma.
 
 ## Pendências
 
-- [ ] **Autorização:** `[Authorize]` e policies em `/api/users`. Ver `Docs/roles-e-autorizacao.md`.
 - [ ] **Limpeza:** apagar de vez as sessões expiradas ou revogadas há muito tempo (um job diário, por exemplo). Hoje elas ficam na tabela, mas não valem mais.
 - [ ] **Endpoint para revogar sessões:** por exemplo, um admin derrubando as sessões de um user, ou o próprio user vendo e encerrando seus dispositivos. O `ISessionRepository.RevokeAllForUserAsync` já existe.
 - [ ] **Cache:** se a consulta por request pesar, colocar o Redis na frente de `ISessionRepository.IsActiveAsync` e apagar a chave do cache ao revogar.

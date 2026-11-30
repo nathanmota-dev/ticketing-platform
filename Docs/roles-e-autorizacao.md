@@ -1,4 +1,4 @@
-# Roles de user e pendência de autorização
+# Roles de user e autorização
 
 ## Roles
 
@@ -14,24 +14,51 @@ As roles ficam em `Models/Role.cs` (`Role.Defined` e `Role.Names`). A migration 
 - No request, as roles vão por nome. A comparação ignora maiúsculas e minúsculas.
 - A relação é N:N, pela tabela `user_roles`.
 
-## Pendência: limitar quem pode dar cada role
+## Tudo exige login por padrão
 
-**Hoje qualquer pessoa cria ou edita um user com qualquer role, inclusive `admin`.**
+O `Program.cs` registra uma **fallback policy** que exige user logado. Toda rota sem atributo de autorização precisa de login. Assim, um controller novo já nasce fechado.
 
-- `POST /api/users` e `PUT /api/users/{id}` só checam se o nome da role existe (`ResolveRolesAsync` em `Services/UserService.cs`).
-- O login já existe (ver `Docs/autenticacao.md`), mas as rotas de `/api/users` ainda não exigem login nem checam a role de quem chama.
-- Isso precisa estar fechado antes de a API ficar exposta.
+- Rota pública precisa de `[AllowAnonymous]`. Hoje só três rotas têm esse atributo: `GET /api/health`, `POST /api/auth/register` e `POST /api/auth/login`.
+- Rota de admin usa `[Authorize(Policy = AuthorizationPolicies.AdminOnly)]` (`Services/Security/AuthorizationPolicies.cs`).
+- Sem sessão válida, a API devolve `401 Unauthorized`. Logado sem a role certa, devolve `403 Forbidden`. As duas respostas usam o `ErrorResponse` padrão (`SessionCookieEvents`).
+- Uma rota que não existe também devolve 401 para quem não está logado, porque a fallback policy vale para qualquer request.
+- O teste `AuthorizationAttributesTests` quebra se alguém abrir uma rota nova sem querer.
 
-### Onde mexer quando fizermos a autorização
+## Quem acessa cada rota
 
-1. **No controller:** `[Authorize]` e policies dizem quem pode chamar cada rota (ex.: só `admin` lista e apaga users).
-2. **No service** (`CreateAsync` e `UpdateAsync`, onde as roles são resolvidas): receber quem está chamando e checar se essa pessoa pode dar as roles pedidas. Se não puder, devolver um erro novo no catálogo, algo como `ErrorCode.RoleNotAllowed`, com status 403.
-   - A checagem tem que estar no service, não só no controller, porque depende do conteúdo do request (quais roles foram pedidas), não só da rota.
+| Rota | Quem |
+|---|---|
+| `GET /api/health` | qualquer um |
+| `POST /api/auth/register`, `POST /api/auth/login` | qualquer um |
+| `POST /api/auth/logout`, `GET /api/auth/me`, `PUT /api/auth/me` | user logado |
+| `GET/POST /api/users`, `GET/PUT/DELETE /api/users/{id}`, `PUT /api/users/{id}/roles` | só `admin` |
 
-### Regras a decidir
+## Quem pode dar cada role
 
-- [ ] **Cadastro público:** só como `customer`, com a role fixa e o request sem poder escolher?
-- [ ] **Admin:** pode criar users com qualquer role e alterar a role de qualquer um?
-- [ ] **O próprio user editando o perfil:** pode mudar nome, email e senha, mas não as roles?
-- [ ] **`organizer`:** dado só por admin, ou por um fluxo de "quero ser organizador" com aprovação?
-- [ ] **Auditoria:** preencher "quem criou/alterou" (`createdBy`/`updatedBy`) na `BaseEntity` quando houver login.
+- **Cadastro público** (`POST /api/auth/register`): sempre `customer`. O `RegisterRequest` não tem `roles`, e um `roles` mandado no body é ignorado.
+- **Admin** (`POST /api/users`): cria users com qualquer role.
+- **Admin** (`PUT /api/users/{id}/roles`): troca as roles de qualquer user. É a **única rota que altera roles**.
+- **O próprio user** (`PUT /api/auth/me`): muda nome, email e senha, mas não as roles. Para trocar a senha, precisa mandar a senha atual (`currentPassword`). Sem ela, ou com ela errada, a API devolve `400 InvalidCurrentPassword`.
+- **Admin** (`PUT /api/users/{id}`): muda nome, email e senha de qualquer user, sem pedir a senha atual. Também não mexe em roles.
+
+Como só admin chega às rotas que aceitam roles, o service não precisa checar quem está dando cada role. A ideia antiga de um `ErrorCode.RoleNotAllowed` foi descartada.
+
+## Sempre existe pelo menos um admin
+
+`PUT /api/users/{id}/roles` (tirando a role `admin`) e `DELETE /api/users/{id}` devolvem `409 LastAdmin` quando o user é o único admin. A checagem fica no `UserService` (`IsLastAdminAsync`).
+
+Limite conhecido: dois admins tirando o admin um do outro ao mesmo tempo podem passar pela checagem. Isso é aceitável por enquanto.
+
+## Primeiro admin
+
+O cadastro público nunca cria admin, então o primeiro admin vai direto no banco.
+
+- **Local (Docker):** o user `admin@admin.com`, com senha `admin`, é inserido na mão no Postgres. A senha é curta demais para a validação do cadastro, mas o login aceita.
+- **Deploy:** um script (Python) vai criar o primeiro admin direto no banco. Ainda não existe.
+
+## Pendências
+
+- [ ] **Script do primeiro admin** para o deploy.
+- [ ] **`organizer`:** hoje só admin dá essa role. Falta decidir se existe um fluxo de "quero ser organizador" com aprovação.
+- [ ] **Auditoria:** preencher "quem criou/alterou" (`createdBy`/`updatedBy`) na `BaseEntity`.
+- [ ] **Admin revogando sessões de um user:** ver `Docs/autenticacao.md`.

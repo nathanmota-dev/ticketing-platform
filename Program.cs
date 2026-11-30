@@ -1,12 +1,14 @@
 using System.Reflection;
 using System.Text.Json;
 using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using ticketing_platform.Common;
 using ticketing_platform.Data;
 using ticketing_platform.DTOs;
+using ticketing_platform.Models;
 using ticketing_platform.Repositories;
 using ticketing_platform.Services;
 using ticketing_platform.Services.Security;
@@ -67,6 +69,11 @@ builder.Services
         // Checks the session in the database on every request and answers 401/403 as ErrorResponse.
         options.EventsType = typeof(SessionCookieEvents);
     });
+
+// Every route needs a logged-in user unless it has [AllowAnonymous], so a new controller is closed by default.
+builder.Services.AddAuthorizationBuilder()
+    .SetFallbackPolicy(new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build())
+    .AddPolicy(AuthorizationPolicies.AdminOnly, policy => policy.RequireRole(Role.Names.Admin));
 
 builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
 // Required by UseExceptionHandler(); GlobalExceptionHandler writes the actual response.

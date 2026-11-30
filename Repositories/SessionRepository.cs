@@ -28,12 +28,19 @@ public sealed class SessionRepository(AppDbContext dbContext) : ISessionReposito
         }
     }
 
-    public async Task RevokeAllForUserAsync(Guid userId, CancellationToken cancellationToken = default)
+    public Task RevokeAllForUserAsync(Guid userId, CancellationToken cancellationToken = default) =>
+        RevokeForUserAsync(userId, keepSessionId: null, cancellationToken);
+
+    public Task RevokeOthersForUserAsync(Guid userId, Guid keepSessionId, CancellationToken cancellationToken = default) =>
+        RevokeForUserAsync(userId, keepSessionId, cancellationToken);
+
+    private async Task RevokeForUserAsync(Guid userId, Guid? keepSessionId, CancellationToken cancellationToken)
     {
         var now = DateTime.UtcNow;
 
         var sessions = await dbContext.UserSessions
             .Where(s => s.UserId == userId && s.RevokedAt == null && s.ExpiresAt > now)
+            .Where(s => keepSessionId == null || s.Id != keepSessionId)
             .ToListAsync(cancellationToken);
 
         foreach (var session in sessions)

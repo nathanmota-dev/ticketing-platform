@@ -27,8 +27,14 @@ public enum ErrorCode
     /// <summary>One or more of the given roles don't exist.</summary>
     InvalidRoles = 2002,
 
+    /// <summary>The change would leave the platform without any admin.</summary>
+    LastAdmin = 2003,
+
     /// <summary>The email doesn't exist or the password is wrong. The API doesn't say which.</summary>
     InvalidCredentials = 3000,
+
+    /// <summary>A new password was sent without the current one, or the current one is wrong.</summary>
+    InvalidCurrentPassword = 3001,
 
     /// <summary>An unexpected error happened on the server.</summary>
     InternalError = 9000

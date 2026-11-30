@@ -28,7 +28,7 @@ public sealed class CreateUserRequest
 }
 
 /// <summary>
-/// Body of <c>PUT /api/users/{id}</c>. Replaces name, email and roles.
+/// Body of <c>PUT /api/users/{id}</c>. Replaces name and email. Roles change through <c>PUT /api/users/{id}/roles</c>.
 /// </summary>
 public sealed class UpdateUserRequest
 {
@@ -43,7 +43,13 @@ public sealed class UpdateUserRequest
     /// <summary>New password. Leave it out (or null) to keep the current one.</summary>
     [StringLength(72, MinimumLength = 8)]
     public string? Password { get; init; }
+}
 
+/// <summary>
+/// Body of <c>PUT /api/users/{id}/roles</c>. Replaces all the user's roles.
+/// </summary>
+public sealed class UpdateUserRolesRequest
+{
     /// <summary>Role names. At least one is required.</summary>
     /// <example>["customer", "organizer"]</example>
     [Required, MinLength(1)]
