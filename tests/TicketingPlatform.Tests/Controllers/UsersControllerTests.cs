@@ -92,6 +92,51 @@ public class UsersControllerTests
     }
 
     [Fact]
+    public async Task UpdateRoles_Returns200_WithUpdatedUser()
+    {
+        var user = SampleUser();
+        _service
+            .Setup(s => s.UpdateRolesAsync(user.Id, It.IsAny<UpdateUserRolesRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(ServiceResult<UserResponse>.Success(user));
+
+        var response = await _controller.UpdateRoles(user.Id, new UpdateUserRolesRequest(), CancellationToken.None);
+
+        var ok = Assert.IsType<OkObjectResult>(response.Result);
+        Assert.Same(user, ok.Value);
+    }
+
+    [Theory]
+    [InlineData(ErrorCode.LastAdmin, StatusCodes.Status409Conflict)]
+    [InlineData(ErrorCode.InvalidRoles, StatusCodes.Status400BadRequest)]
+    [InlineData(ErrorCode.UserNotFound, StatusCodes.Status404NotFound)]
+    public async Task UpdateRoles_ReturnsCatalogStatusAndErrorBody_OnFailure(ErrorCode code, int expectedStatus)
+    {
+        _service
+            .Setup(s => s.UpdateRolesAsync(It.IsAny<Guid>(), It.IsAny<UpdateUserRolesRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(ServiceResult<UserResponse>.Failure(code));
+
+        var response = await _controller.UpdateRoles(Guid.NewGuid(), new UpdateUserRolesRequest(), CancellationToken.None);
+
+        var error = Assert.IsType<ObjectResult>(response.Result);
+        Assert.Equal(expectedStatus, error.StatusCode);
+        Assert.Equal(code, Assert.IsType<ErrorResponse>(error.Value).Code);
+    }
+
+    [Fact]
+    public async Task Delete_Returns409_WhenItIsTheLastAdmin()
+    {
+        _service
+            .Setup(s => s.DeleteAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(ServiceResult.Failure(ErrorCode.LastAdmin));
+
+        var response = await _controller.Delete(Guid.NewGuid(), CancellationToken.None);
+
+        var error = Assert.IsType<ObjectResult>(response);
+        Assert.Equal(StatusCodes.Status409Conflict, error.StatusCode);
+        Assert.Equal(ErrorCode.LastAdmin, Assert.IsType<ErrorResponse>(error.Value).Code);
+    }
+
+    [Fact]
     public async Task Delete_Returns204_OnSuccess()
     {
         _service

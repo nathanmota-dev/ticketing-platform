@@ -22,5 +22,8 @@ public interface ISessionRepository
     /// <summary>Marks every active session of the user as revoked.</summary>
     Task RevokeAllForUserAsync(Guid userId, CancellationToken cancellationToken = default);
 
+    /// <summary>Marks every active session of the user as revoked, except <paramref name="keepSessionId"/>.</summary>
+    Task RevokeOthersForUserAsync(Guid userId, Guid keepSessionId, CancellationToken cancellationToken = default);
+
     Task SaveChangesAsync(CancellationToken cancellationToken = default);
 }

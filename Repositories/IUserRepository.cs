@@ -24,6 +24,9 @@ public interface IUserRepository
     /// <param name="exceptUserId">A user to ignore, so an update can keep its own email.</param>
     Task<bool> EmailExistsAsync(string email, Guid? exceptUserId = null, CancellationToken cancellationToken = default);
 
+    /// <summary>Counts the users that have the role. Deleted users don't count.</summary>
+    Task<int> CountWithRoleAsync(string roleName, CancellationToken cancellationToken = default);
+
     void Add(User user);
 
     /// <summary>

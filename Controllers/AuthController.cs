@@ -21,7 +21,7 @@ public sealed class AuthController(IAuthService authService, IUserService userSe
     /// </summary>
     /// <param name="request">Name, email and password.</param>
     /// <param name="cancellationToken"></param>
-    /// <response code="201">Account created. The <c>Location</c> header points to the user.</response>
+    /// <response code="201">Account created. The body is the new user.</response>
     /// <response code="400">Invalid fields (<c>InvalidParameters</c>).</response>
     /// <response code="409">Email already in use (<c>EmailAlreadyInUse</c>).</response>
     [HttpPost("register")]
@@ -33,8 +33,8 @@ public sealed class AuthController(IAuthService authService, IUserService userSe
         [FromBody] RegisterRequest request, CancellationToken cancellationToken)
     {
         var result = await authService.RegisterAsync(request, cancellationToken);
-        return FromResult(result, user =>
-            CreatedAtAction(nameof(UsersController.GetById), "Users", new { id = user.Id }, user));
+        // No Location header: the route that reads a user by id is admin only.
+        return FromResult(result, user => StatusCode(StatusCodes.Status201Created, user));
     }
 
     /// <summary>
@@ -124,5 +124,58 @@ public sealed class AuthController(IAuthService authService, IUserService userSe
 
         var result = await userService.GetByIdAsync(userId.Value, cancellationToken);
         return FromResult(result, user => Ok(user));
+    }
+
+    /// <summary>
+    /// Changes the logged-in user's name, email and password. Roles can't be changed here.
+    /// Ends every other session of the user; the current one stays and its cookie is re-issued
+    /// with the new data, keeping the same expiration.
+    /// </summary>
+    /// <param name="request">New name and email, and optionally a new password with the current one.</param>
+    /// <param name="cancellationToken"></param>
+    /// <response code="200">The updated user.</response>
+    /// <response code="400">Invalid fields (<c>InvalidParameters</c>), or a new password without the right current one (<c>InvalidCurrentPassword</c>).</response>
+    /// <response code="401">Not logged in, or the session was revoked or expired (<c>Unauthorized</c>).</response>
+    /// <response code="409">Email already in use by another user (<c>EmailAlreadyInUse</c>).</response>
+    [HttpPut("me")]
+    [Authorize]
+    [ProducesResponseType<UserResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ErrorResponse>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ErrorResponse>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ErrorResponse>(StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<UserResponse>> UpdateMe(
+        [FromBody] UpdateProfileRequest request, CancellationToken cancellationToken)
+    {
+        var userId = SessionClaims.GetUserId(User);
+        var sessionId = SessionClaims.GetSessionId(User);
+        if (userId is null || sessionId is null)
+        {
+            return Error(ErrorCode.Unauthorized);
+        }
+
+        var result = await userService.UpdateProfileAsync(userId.Value, sessionId.Value, request, cancellationToken);
+        if (!result.IsSuccess)
+        {
+            return Error(result.Error!.Value);
+        }
+
+        var user = result.Data!;
+
+        // The cookie holds the name and email, so it's re-issued for the same session.
+        // The expiration is copied from the current cookie: editing the profile doesn't extend the session.
+        var current = await HttpContext.AuthenticateAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+
+        await HttpContext.SignInAsync(
+            CookieAuthenticationDefaults.AuthenticationScheme,
+            SessionClaims.CreatePrincipal(user, sessionId.Value),
+            new AuthenticationProperties
+            {
+                IsPersistent = true,
+                IssuedUtc = current.Properties?.IssuedUtc,
+                ExpiresUtc = current.Properties?.ExpiresUtc,
+                AllowRefresh = false
+            });
+
+        return Ok(user);
     }
 }

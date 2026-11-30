@@ -45,6 +45,9 @@ public sealed class UserRepository(AppDbContext dbContext) : IUserRepository
             u => u.Email == email && (exceptUserId == null || u.Id != exceptUserId),
             cancellationToken);
 
+    public Task<int> CountWithRoleAsync(string roleName, CancellationToken cancellationToken = default) =>
+        dbContext.Users.CountAsync(u => u.Roles.Any(r => r.Name == roleName), cancellationToken);
+
     public void Add(User user) => dbContext.Users.Add(user);
 
     public void MarkUpdated(User user) => dbContext.Entry(user).State = EntityState.Modified;
