@@ -66,8 +66,12 @@ Rules:
 - Use `Error(ErrorCode.X)` (from `ApiControllerBase`) to answer an error directly.
 - Always take a `CancellationToken` and pass it down.
 - Bodies use `[FromBody]`, query strings use a `[FromQuery] XQuery` DTO.
-- Success results: `Ok(x)` 200, `CreatedAtAction(nameof(GetById), new { id }, x)` 201 (add the controller name when it's another controller, e.g. `"Users"`), `NoContent()` 204.
-- Auth: `[Authorize]` for logged-in routes, `[AllowAnonymous]` for public ones in an auth-protected controller. Read the caller with `SessionClaims.GetUserId(User)` / `GetSessionId(User)`.
+- Success results: `Ok(x)` 200, `CreatedAtAction(nameof(GetById), new { id }, x)` 201, `NoContent()` 204. When the GET route of the new resource is one the caller can't read, answer `StatusCode(StatusCodes.Status201Created, x)` without `Location` (e.g. `POST /api/auth/register`).
+- Auth: a fallback policy in `Program.cs` makes **every route require login by default**.
+  - Public routes need `[AllowAnonymous]`, and `AuthorizationAttributesTests` lists the allowed ones: update it when you open a route on purpose.
+  - Admin-only routes use `[Authorize(Policy = AuthorizationPolicies.AdminOnly)]` (on the controller when all its routes are admin-only).
+  - Keep `[Authorize]` on logged-in routes anyway, to make them explicit.
+  - Read the caller with `SessionClaims.GetUserId(User)` / `GetSessionId(User)`.
 - The controller is the only layer that touches `HttpContext` (sign-in/out, IP, headers).
 
 ## Swagger documentation (required on every action)
@@ -78,7 +82,8 @@ Each action needs:
 - `<param>` for each parameter. `cancellationToken` gets an empty one.
 - One `<response code="...">` per status code. For errors, name the error code in `<c>...</c>`: `Invalid fields (<c>InvalidParameters</c>).`
 - One `[ProducesResponseType]` per status, matching the `<response>` list: `ProducesResponseType<TDto>(...)` for success bodies, `ProducesResponseType<ErrorResponse>(...)` for errors, plain `ProducesResponseType(204)` when there's no body.
-- Routes with `[Authorize]` also document `401` (`<c>Unauthorized</c>`).
+- Every route that needs login documents `401` (`<c>Unauthorized</c>`). Routes behind a role policy also document `403` (`<c>Forbidden</c>`).
+- List the `<response>` and `[ProducesResponseType]` entries in ascending status order.
 
 The controller class gets a `<summary>` too. Comments are written in English.
 
@@ -96,13 +101,13 @@ by the `InvalidModelStateResponseFactory` in `Program.cs` (camelCase field names
 | Status | When | Error codes |
 |---|---|---|
 | 200 | GET, PUT, login | |
-| 201 | POST that creates, with `Location` | |
+| 201 | POST that creates, with `Location` (without it when the caller can't read the resource) | |
 | 204 | DELETE, logout | |
-| 400 | Validation or bad references | `InvalidParameters`, `InvalidRoles` |
+| 400 | Validation or bad references | `InvalidParameters`, `InvalidRoles`, `InvalidCurrentPassword` |
 | 401 | No valid session, wrong credentials | `Unauthorized`, `InvalidCredentials` |
 | 403 | Logged in but not allowed | `Forbidden` |
 | 404 | Resource missing (soft-deleted counts as missing) | `UserNotFound` |
-| 409 | Conflicts with existing data | `EmailAlreadyInUse`, `Conflict` |
+| 409 | Conflicts with existing data | `EmailAlreadyInUse`, `Conflict`, `LastAdmin` |
 | 500 | Unexpected exception | `InternalError` |
 
 Adding an error:
@@ -135,7 +140,7 @@ public sealed class EventService(IEventRepository eventRepository, ILogger<Event
 - Normalize input before use (`EmailNormalizer.Normalize`, `Trim()`).
 - Log state changes with structured ids: `logger.LogInformation("User {UserId} created", user.Id);`. Never log passwords, hashes, cookies or emails of failed logins.
 - Reuse other services instead of duplicating rules (e.g. `AuthService.RegisterAsync` calls `IUserService.CreateAsync`).
-- Changes that affect who the user is (roles, email, password, delete) must revoke sessions with `ISessionRepository.RevokeAllForUserAsync` before the `SaveChangesAsync`.
+- Changes that affect who the user is (roles, email, password, delete) must revoke sessions with `ISessionRepository.RevokeAllForUserAsync` before the `SaveChangesAsync`. When the user changes their own data, use `RevokeOthersForUserAsync` to keep the current session, and have the controller re-issue its cookie.
 
 ## Repositories
 
@@ -200,6 +205,6 @@ public sealed class EventResponse
 3. Entity + `AppDbContext` config + migration if the schema changes.
 4. Repository interface/implementation; register it in `Program.cs`.
 5. Service interface (documenting its error codes) and implementation returning `ServiceResult`; register it.
-6. Controller action with full XML docs, one `ProducesResponseType` per status, and the right `[Authorize]`/`[AllowAnonymous]`.
+6. Controller action with full XML docs, one `ProducesResponseType` per status, and the right `[Authorize]` / policy / `[AllowAnonymous]` (routes need login by default).
 7. Service and controller tests; `dotnet build` with no new warnings and `dotnet test` green.
 8. Update `Docs/` when the behavior or a decision changes. Add manual test requests as a new folder in the Postman collection, not in `ticketing-platform.http`.

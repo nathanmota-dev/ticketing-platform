@@ -2,7 +2,7 @@
 
 ## Project
 
-Ticketing platform for events, in the style of Ticketmaster: search events, view their details, and reserve and buy tickets. The target architecture (API gateway, search, event and booking services, virtual waiting queue) is in `README.md` and grows step by step. Today the API has users with roles and cookie-based login with sessions stored in the database, so they can be revoked.
+Ticketing platform for events, in the style of Ticketmaster: search events, view their details, and reserve and buy tickets. The target architecture (API gateway, search, event and booking services, virtual waiting queue) is in `README.md` and grows step by step. Today the API has users with roles, cookie-based login with sessions stored in the database (so they can be revoked), and role-based authorization: every route needs login by default and `/api/users` is admin only.
 
 ## Stack
 
