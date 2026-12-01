@@ -104,16 +104,16 @@ by the `InvalidModelStateResponseFactory` in `Program.cs` (camelCase field names
 | 200 | GET, PUT, login | |
 | 201 | POST that creates, with `Location` (without it when the caller can't read the resource) | |
 | 204 | DELETE, logout | |
-| 400 | Validation or bad references | `InvalidParameters`, `InvalidRoles`, `InvalidCurrentPassword` |
+| 400 | Validation or bad references | `InvalidParameters`, `InvalidRoles`, `InvalidCurrentPassword`, `InvalidVenue` |
 | 401 | No valid session, wrong credentials | `Unauthorized`, `InvalidCredentials` |
 | 403 | Logged in but not allowed | `Forbidden` |
 | 403 | Not the owner of the resource (checked in the service) | `Forbidden` |
-| 404 | Resource missing (soft-deleted counts as missing) | `UserNotFound`, `VenueNotFound`, `VenueSectionNotFound` |
-| 409 | Conflicts with existing data | `EmailAlreadyInUse`, `Conflict`, `LastAdmin`, `SectionNameInUse`, `LastVenueSection` |
+| 404 | Resource missing (soft-deleted counts as missing; so does a draft event the caller can't see) | `UserNotFound`, `VenueNotFound`, `VenueSectionNotFound`, `EventNotFound` |
+| 409 | Conflicts with existing data or the resource's status | `EmailAlreadyInUse`, `Conflict`, `LastAdmin`, `SectionNameInUse`, `LastVenueSection`, `VenueHasUpcomingEvents`, `InvalidEventStatus`, `EventAlreadyStarted` |
 | 500 | Unexpected exception | `InternalError` |
 
 Adding an error:
-1. Add it to `Common/ErrorCode.cs` with a `<summary>`, in the right range: `1xxx` generic, `2xxx` users, `3xxx` auth, `4xxx` venues. Start a new thousand for a new domain (e.g. `5xxx` events).
+1. Add it to `Common/ErrorCode.cs` with a `<summary>`, in the right range: `1xxx` generic, `2xxx` users, `3xxx` auth, `4xxx` venues, `5xxx` events. Start a new thousand for a new domain (e.g. `6xxx` tickets).
 2. Map it in `Common/ErrorCatalog.cs` to a status and a short English message. The catalog is the only place that knows the HTTP status.
 3. `ErrorCatalogTests` checks every code has an entry.
 
