@@ -95,13 +95,20 @@ public sealed class BookingRepository(AppDbContext dbContext) : IBookingReposito
         var ids = ticketIds.ToArray();
 
         // Conditional update: a ticket another request holds (and whose hold hasn't run out) doesn't match, so two
-        // requests never both get it. A concurrent update of the same row makes this one wait and re-check the WHERE.
+        // requests never both get it. SKIP LOCKED: a row another transaction is changing right now counts as taken,
+        // so this request gives up at once instead of holding a connection in the lock queue. If that transaction
+        // rolls back, this user got a 409 for a ticket that ended free and simply tries again.
         return dbContext.Database.ExecuteSqlAsync(
             $"""
              UPDATE tickets
              SET status = {Reserved}, booking_id = {bookingId}, reserved_until = {expiresAt}
-             WHERE id = ANY({ids})
-               AND (status = {Available} OR (status = {Reserved} AND reserved_until < {now}))
+             WHERE id IN (
+                 SELECT id
+                 FROM tickets
+                 WHERE id = ANY({ids})
+                   AND (status = {Available} OR (status = {Reserved} AND reserved_until < {now}))
+                 FOR UPDATE SKIP LOCKED
+             )
              """,
             cancellationToken);
     }
