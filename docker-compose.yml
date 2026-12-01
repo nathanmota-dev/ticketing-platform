@@ -18,6 +18,20 @@ services:
       timeout: 5s
       retries: 10
 
+  # Ticket lock: {ticketId: userId:bookingId} with a 10 min TTL, in front of the conditional update in PostgreSQL.
+  # No volume: the locks only live as long as a hold, and PostgreSQL stays the source of truth. See Docs/eventos-e-reservas.md.
+  redis:
+    image: redis:8
+    container_name: ticketing-redis
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
   # Observability in one container: OTel Collector + Tempo (traces) + Loki (logs) + Prometheus (metrics) + Grafana.
   # The API sends OTLP to the Collector, which forwards each signal to its store. See Docs/observabilidade.md.
   otel-lgtm:

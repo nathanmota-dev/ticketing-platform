@@ -145,6 +145,7 @@ Configuração em `Common/Telemetry/TelemetryExtensions.cs`, chamada no `Program
 
 - **ASP.NET Core:** um span por requisição, com rota, método e status. O `/api/health` fica de fora, para não encher o Tempo com o healthcheck.
 - **Npgsql:** um span por query, com o texto do SQL.
+- **Redis (StackExchange.Redis):** um span por comando, como os scripts do lock de ticket (`EVALSHA`) no `POST /api/bookings`.
 - **HttpClient:** chamadas HTTP de saída (hoje nenhuma; servirá para o Stripe e outros serviços).
 
 ### Métricas
@@ -163,6 +164,8 @@ Configuração em `Common/Telemetry/TelemetryExtensions.cs`, chamada no `Program
 | `ticketing_bookings_payment_declined_total` | Pagamento recusado na confirmação. |
 | `ticketing_bookings_cancelled_total` | Reserva cancelada pelo usuário. |
 | `ticketing_bookings_expired_total` | Reserva cujo prazo de 10 min acabou. A expiração é preguiçosa (acontece quando alguém lê a reserva), então o contador sobe nessa hora. |
+| `ticketing_ticket_lock_conflicts_total` | Reserva barrada pelo lock no Redis, antes do banco. Também conta em `reserve_conflicts`; a razão entre os dois mostra quanto da disputa o Redis segura. |
+| `ticketing_ticket_lock_unavailable_total` | Chamada ao lock que não alcançou o Redis. A reserva seguiu só com o banco (fail-open). Acima de zero, o Redis está fora do ar. |
 
 As métricas **não levam ids** (de usuário, reserva ou evento) como tag. Cada valor diferente vira uma série nova no Prometheus, e isso explode o armazenamento. Para investigar uma reserva específica, use os logs e os traces.
 
@@ -179,5 +182,5 @@ Todo `ILogger` da API vai para o Loki, além do console. Cada log leva `trace_id
 ## Próximos passos
 
 - **Um container por peça** (Collector, Tempo, Loki, Prometheus e Grafana separados), quando for preciso mexer na config do Collector: amostragem de traces, filtros e remoção de atributos. A API não muda, só o compose.
-- **Redis e RabbitMQ** instrumentados quando entrarem, para o trace seguir a requisição pelo cache e pela fila.
+- **RabbitMQ** instrumentado quando entrar, para o trace seguir a requisição pela fila. O Redis já está.
 - **Dashboards e alertas** no Grafana: taxa de conflitos de reserva e p95 do `POST /api/bookings` sob carga.

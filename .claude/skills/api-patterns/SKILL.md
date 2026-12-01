@@ -154,7 +154,8 @@ public sealed class EventService(IEventRepository eventRepository, ILogger<Event
 - Writes (`Add`, field changes, `MarkUpdated`) are only persisted by `SaveChangesAsync`. Several repositories share the scoped DbContext, so one `SaveChangesAsync` commits all of them together.
 - Text search uses `EF.Functions.ILike` with `LikePattern.Contains(term)` (partial) or `LikePattern.Escape(term)` (exact, case-insensitive) from `Common/LikePattern.cs`.
 - Bulk inserts (thousands of rows) skip the change tracker: `Database.ExecuteSqlAsync` with an interpolated `INSERT ... SELECT` (`uuidv7()`, `generate_series`), inside a transaction from the repository (`BeginTransactionAsync`). They run right away, not on `SaveChangesAsync` (see `TicketRepository`).
-- Updates that must not race (e.g. holding a ticket) are one conditional SQL `UPDATE ... WHERE <still free>`; the service compares the affected rows with what it asked for and returns before the commit when they differ, so disposing the transaction rolls back (see `BookingRepository`).
+- Updates that must not race (e.g. holding a ticket) are one conditional SQL `UPDATE ... WHERE <still free>`; the service compares the affected rows with what it asked for and returns before the commit when they differ, so disposing the transaction rolls back (see `BookingRepository`). Rows many requests fight over take `FOR UPDATE SKIP LOCKED`, so a loser gives up at once instead of waiting on the row lock.
+- Redis (`Services/Locking/`) only filters in front of PostgreSQL, never replaces it: the database keeps the final say, Redis errors are caught and the call fails open (`TicketLockResult.Unavailable`), and multi-key changes are atomic Lua scripts (see `RedisTicketLockService`).
 - EF can't translate an `OrderBy` over a projection into a record/class constructor: project to an anonymous type, order, `ToListAsync`, then map (see `VenueRepository.GetRowSummariesAsync`).
 
 ## Models and database
@@ -202,7 +203,7 @@ public sealed class EventResponse
 ## Tests
 
 - `tests/TicketingPlatform.Tests/<Folder>/<Class>Tests.cs`, xUnit + Moq, no database.
-- Exception: behavior that only a real PostgreSQL shows (conditional updates, races) goes in `Integration/` with `PostgresFixture` (Testcontainers, `postgres:18`, migrations applied) and `[DockerFact]`, which skips the test when Docker isn't available. Each simulated request gets its own `AppDbContext` (see `BookingConcurrencyTests`).
+- Exception: behavior that only a real PostgreSQL shows (conditional updates, races) goes in `Integration/` with `PostgresFixture` (Testcontainers, `postgres:18`, migrations applied) and `[DockerFact]`, which skips the test when Docker isn't available. Each simulated request gets its own `AppDbContext` (see `BookingConcurrencyTests`). Redis behavior (Lua scripts, TTL) uses `RedisFixture` (`redis:8`) the same way (see `RedisTicketLockServiceTests`).
 - **Service tests** cover business rules: mock repositories, assert the result and `Verify` saves (`Times.Once` on success, `Times.Never` on failure).
 - **Controller tests** only check the HTTP mapping: mock the service, assert the `ActionResult` type, status code and `ErrorResponse.Code`. For sign-in/out, put a mocked `IAuthenticationService` in `HttpContext.RequestServices`.
 - Name tests `Method_Outcome_Condition` (`Create_FailsWithEmailAlreadyInUse_AndDoesNotSave`), group them with `// ---- Create ----` comments, and use `[Theory]` + `[InlineData]` for variations.

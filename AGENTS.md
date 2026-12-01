@@ -2,7 +2,7 @@
 
 ## Project
 
-Ticketing platform for events, in the style of Ticketmaster: search events, view their details, and reserve and buy tickets. The target architecture (API gateway, search, event and booking services, virtual waiting queue) is in `README.md` and grows step by step. Today the API has users with roles, cookie-based login with sessions stored in the database (so they can be revoked), role-based authorization (every route needs login by default and `/api/users` is admin only), venues with sections and seats (public reads; admins and organizers write, and an organizer only changes the venues they created), and events with a `draft | published | cancelled` status (public paginated list of published events filtered by city, category and date range; organizers manage their own events and see their drafts in `/api/events/mine`; publishing needs tickets), and tickets generated in batches ("lotes") per section by the event's organizer, with a public availability summary and seat map (only the lowest batch with free tickets is on sale), and bookings: a logged-in user reserves seats by ticket id and general admission by quantity (held 10 minutes by a conditional update, so two users never get the same ticket), confirms with a fake payment or cancels, and lists their own purchases in `/api/bookings/me`. The plan for events, tickets and bookings is in `Docs/eventos-e-reservas.md`.
+Ticketing platform for events, in the style of Ticketmaster: search events, view their details, and reserve and buy tickets. The target architecture (API gateway, search, event and booking services, virtual waiting queue) is in `README.md` and grows step by step. Today the API has users with roles, cookie-based login with sessions stored in the database (so they can be revoked), role-based authorization (every route needs login by default and `/api/users` is admin only), venues with sections and seats (public reads; admins and organizers write, and an organizer only changes the venues they created), and events with a `draft | published | cancelled` status (public paginated list of published events filtered by city, category and date range; organizers manage their own events and see their drafts in `/api/events/mine`; publishing needs tickets), and tickets generated in batches ("lotes") per section by the event's organizer, with a public availability summary and seat map (only the lowest batch with free tickets is on sale), and bookings: a logged-in user reserves seats by ticket id and general admission by quantity (held 10 minutes by a conditional update, so two users never get the same ticket), confirms with a fake payment or cancels, and lists their own purchases in `/api/bookings/me`. In front of the database, a ticket lock in Redis (`{ticketId: userId:bookingId}`, TTL 10 min) refuses users who lose the race for a seat before they reach PostgreSQL; PostgreSQL stays the source of truth and the lock fails open when Redis is down. The plan for events, tickets and bookings is in `Docs/eventos-e-reservas.md`.
 
 ## Stack
 
@@ -12,12 +12,13 @@ Ticketing platform for events, in the style of Ticketmaster: search events, view
 - xUnit + Moq for tests; Testcontainers (PostgreSQL) for the concurrency tests, skipped without Docker
 - Docker Compose for local PostgreSQL and observability
 - OpenTelemetry SDK (traces, metrics, logs) sending OTLP to the `grafana/otel-lgtm` container (Collector + Tempo + Loki + Prometheus + Grafana); see `Docs/observabilidade.md`
-- Planned: Redis, RabbitMQ, Elasticsearch, Stripe
+- Redis (StackExchange.Redis) for the ticket lock; Testcontainers (Redis) for its tests
+- Planned: RabbitMQ, Elasticsearch, Stripe
 
 ## Commands
 
 ```bash
-docker compose up -d                 # PostgreSQL + otel-lgtm (Grafana at http://localhost:3001, OTLP at localhost:4317)
+docker compose up -d                 # PostgreSQL + Redis + otel-lgtm (Grafana at http://localhost:3001, OTLP at localhost:4317)
 dotnet tool restore                  # dotnet-ef
 dotnet ef database update            # apply migrations
 dotnet run --launch-profile http     # API + Swagger at http://localhost:5158/swagger

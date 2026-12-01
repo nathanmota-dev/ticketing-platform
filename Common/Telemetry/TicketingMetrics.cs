@@ -18,6 +18,8 @@ public sealed class TicketingMetrics
     private readonly Counter<long> _paymentsDeclined;
     private readonly Counter<long> _bookingsCancelled;
     private readonly Counter<long> _bookingsExpired;
+    private readonly Counter<long> _ticketLockConflicts;
+    private readonly Counter<long> _ticketLockUnavailable;
 
     public TicketingMetrics(IMeterFactory meterFactory)
     {
@@ -38,6 +40,12 @@ public sealed class TicketingMetrics
             "ticketing.bookings.cancelled", "{booking}", "Bookings cancelled by their user.");
         _bookingsExpired = meter.CreateCounter<long>(
             "ticketing.bookings.expired", "{booking}", "Bookings whose hold ran out before confirmation.");
+        _ticketLockConflicts = meter.CreateCounter<long>(
+            "ticketing.ticket_lock.conflicts", "{booking}",
+            "Reserves refused by the ticket lock in Redis, before reaching the database.");
+        _ticketLockUnavailable = meter.CreateCounter<long>(
+            "ticketing.ticket_lock.unavailable", "{call}",
+            "Ticket lock calls that couldn't reach Redis (the reserve falls back to the database).");
     }
 
     public void BookingReserved(int ticketCount)
@@ -55,4 +63,8 @@ public sealed class TicketingMetrics
     public void BookingCancelled() => _bookingsCancelled.Add(1);
 
     public void BookingExpired() => _bookingsExpired.Add(1);
+
+    public void TicketLockConflict() => _ticketLockConflicts.Add(1);
+
+    public void TicketLockUnavailable() => _ticketLockUnavailable.Add(1);
 }

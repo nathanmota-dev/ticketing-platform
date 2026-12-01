@@ -9,7 +9,7 @@
 - O local é dividido em **setores**. Um setor pode ter **assentos marcados** ou ser **pista** (sem assento, só capacidade).
 - Ingresso **não tem CRUD unitário**. O organizer gera os ingressos do evento **em lotes** (1º lote, 2º lote...), a partir dos setores e assentos do local, com preço por lote. Em cada setor, só o lote atual está à venda.
 - A compra tem duas etapas: **reserve** (segura os ingressos por 10 min) e **confirm** (paga e fecha a compra).
-- Na fase de CRUD, a reserva fica no banco. O lock no Redis do README entra depois.
+- A reserva fica no banco (fonte da verdade). Na frente dele, o **lock no Redis** do README (`{ticketId: userId}`, TTL de 10 min) barra a disputa pelo mesmo assento antes de chegar ao PostgreSQL. Ver **Lock no Redis**.
 
 ## Tabelas e relacionamentos
 
@@ -278,24 +278,62 @@ Os tickets são inseridos com SQL em massa (`INSERT ... SELECT` com `uuidv7()` e
 | `reserved` | preso a uma booking `pending` até `reserved_until` |
 | `sold` | booking confirmada |
 
-**Expiração sem job.** Um ticket `reserved` com `reserved_until` no passado conta como livre: a disponibilidade e o mapa de assentos já o mostram livre, e a reserva seguinte simplesmente o pega de volta. Não precisa de job nem de Redis por enquanto.
+**Expiração sem job.** Um ticket `reserved` com `reserved_until` no passado conta como livre: a disponibilidade e o mapa de assentos já o mostram livre, e a reserva seguinte simplesmente o pega de volta. Não precisa de job: a chave do lock no Redis expira sozinha junto com o hold.
 
 **Concorrência.** Dois users reservando o mesmo ticket ao mesmo tempo não podem os dois conseguir. A reserva é um update condicional:
 
 ```sql
 UPDATE tickets
 SET status = 'reserved', booking_id = @bookingId, reserved_until = @expiresAt
-WHERE id = ANY(@ticketIds)
-  AND (status = 'available' OR (status = 'reserved' AND reserved_until < now()));
+WHERE id IN (
+    SELECT id FROM tickets
+    WHERE id = ANY(@ticketIds)
+      AND (status = 'available' OR (status = 'reserved' AND reserved_until < now()))
+    FOR UPDATE SKIP LOCKED
+);
 ```
 
-Se o número de linhas alteradas for menor que o número de tickets pedidos, a reserva falha inteira (`409 TicketsUnavailable`, tudo ou nada) e a transação volta. Um update concorrente na mesma linha faz o segundo esperar o primeiro e reavaliar o `WHERE`, então ele não pega o ticket.
+Se o número de linhas alteradas for menor que o número de tickets pedidos, a reserva falha inteira (`409 TicketsUnavailable`, tudo ou nada) e a transação volta. Com `SKIP LOCKED`, uma linha que outra transação está alterando conta como ocupada: o segundo request desiste na hora em vez de esperar na fila do lock da linha segurando uma conexão do pool. O custo é raro e aceitável: se a outra transação fizer rollback, quem desistiu recebeu `409` por um ticket que ficou livre e tenta de novo.
 
 Na pista o user não escolhe ticket. A API pega N tickets livres do lote atual (o de menor número com ticket livre) com `FOR UPDATE SKIP LOCKED`, para compradores simultâneos pegarem linhas diferentes em vez de fazer fila nas mesmas. Uma reserva não atravessa lotes: se o lote atual não tem a quantidade pedida, dá `409 TicketsUnavailable`.
 
 O `xmin` como concurrency token cobre os updates feitos pelo EF: um confirm e um cancel da mesma booking ao mesmo tempo não ganham os dois (`409 Conflict`).
 
-O teste de concorrência (`tests/.../Integration/BookingConcurrencyTests.cs`) roda num PostgreSQL de verdade (Testcontainers): dois users reservando o mesmo assento 20 vezes seguidas (sempre 1 ganha), 10 users disputando 5 lugares de pista (nunca vende a mais) e a reserva vencida pega pelo próximo. Sem Docker, o teste é pulado.
+O teste de concorrência (`tests/.../Integration/BookingConcurrencyTests.cs`) roda num PostgreSQL de verdade (Testcontainers): dois users reservando o mesmo assento 20 vezes seguidas (sempre 1 ganha), 10 users disputando 5 lugares de pista (nunca vende a mais) e a reserva vencida pega pelo próximo, todos com o Redis "fora do ar" para testar o banco sozinho. Um último teste põe um Redis de verdade na frente: 20 users no mesmo assento, 1 ganha e os 19 são barrados no Redis. `RedisTicketLockServiceTests` testa os scripts Lua. Sem Docker, esses testes são pulados.
+
+### Lock no Redis
+
+O banco já garante que ninguém pega o mesmo ticket, mas na abertura de vendas milhares de pessoas disputam os mesmos assentos e cada perdedor custaria ao PostgreSQL uma transação, um insert de booking que volta e uma conexão do pool. O lock no Redis (`Services/Locking/`) é um **porteiro** na frente do banco:
+
+```mermaid
+sequenceDiagram
+    participant A as Ana
+    participant B as Bruno
+    participant API as Booking Service
+    participant R as Redis
+    participant DB as PostgreSQL
+    A->>API: reserve(A12)
+    API->>R: lock A12 (NX, TTL 10 min)
+    R-->>API: ok
+    API->>DB: update condicional (como antes)
+    DB-->>API: 1 linha
+    API-->>A: 201
+    B->>API: reserve(A12)
+    API->>R: lock A12 (NX, TTL 10 min)
+    R-->>API: já existe
+    API-->>B: 409 TicketsUnavailable (sem tocar no banco)
+```
+
+- **Chave e valor:** `ticket-lock:{ticketId}` → `{userId}:{bookingId}`, com TTL igual ao hold (`Booking.HoldDuration`, 10 min). O bookingId é gerado antes do lock e vira o id da booking.
+- **Tudo ou nada:** um script Lua checa todas as chaves da reserva e só grava se nenhuma existe. O Redis executa o script inteiro sem intercalar outro comando, então dois requests nunca travam o mesmo ticket.
+- **Só o dono solta:** outro script Lua apaga a chave só se o valor for o da booking. Uma booking cujo lock expirou não apaga o lock de quem pegou o ticket depois.
+- **Quando solta:** quando a reserva não chega ao commit (erro de validação, conflito no banco, exceção), no cancel, na expiração detectada pela API e no confirm (o ticket vira `sold` e o banco já o recusa). Pagamento recusado mantém o lock: a booking continua `pending`. A expiração em lote do `GET /api/bookings/me` não mexe no Redis, porque a chave expira sozinha junto com o `reserved_until`.
+- **O PostgreSQL continua decidindo.** O lock só filtra. Se o Redis cair, reiniciar ou perder uma chave, o update condicional ainda impede venda duplicada.
+- **Fail-open:** com o Redis fora do ar, o lock responde `Unavailable`, a reserva segue só com o banco e a API loga um warning e conta `ticketing.ticket_lock.unavailable`. A conexão usa `AbortOnConnectFail = false` (a API sobe sem Redis), `BacklogPolicy.FailFast` (desconectado, o comando falha na hora em vez de esperar na fila até o timeout) e timeouts de 500 ms para um Redis que trava. Medido localmente: com o Redis parado a reserva levou ~30 ms; sem o `FailFast`, ~0,8 s. Quando o Redis volta, a conexão se refaz sozinha.
+- **Pista fica fora.** Lá o user pede uma quantidade e o banco escolhe as linhas com `SKIP LOCKED`, então não existe ticketId para travar antes do banco.
+- **Pior caso do lock:** uma chave que sobra (soltar falhou) bloqueia o assento com `409` até o TTL, no máximo 10 min, mesmo que o banco o mostre livre.
+- **Redis Cluster:** os scripts usam várias chaves de uma vez, o que exige um nó só (o caso do docker-compose). Num cluster, as chaves de uma reserva precisariam de um hash tag para cair no mesmo slot.
+- **Stripe (próxima task):** o TTL expirar não dispara nada; quem libera o ticket é o `reserved_until`. O pagamento que chegar depois dos 10 min vai precisar de estorno ou recusa no webhook.
 
 ### `bookings` e `booking_items`
 

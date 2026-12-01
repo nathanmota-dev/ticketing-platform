@@ -28,6 +28,8 @@ flowchart LR
     DB -->|"CDC"| Elastic
 ```
 
+Na reserva, o **Ticket Lock no Redis** barra a disputa pelo mesmo assento antes do banco: quem perde recebe `409` sem tocar no PostgreSQL. O **PostgreSQL continua a fonte da verdade** da reserva (update condicional com `SKIP LOCKED`), então o Redis fora do ar não vende ingresso duas vezes. A pista (por quantidade) não usa o lock. Detalhes em [`Docs/eventos-e-reservas.md`](Docs/eventos-e-reservas.md).
+
 ## Stack inicial
 
 - .NET 10 (ASP.NET Core)
