@@ -1,6 +1,6 @@
 # Eventos, ingressos e reservas (proposta)
 
-> Proposta para a fase de CRUD. **Venue** (locais, setores e assentos), **Event** e **Tickets** (lotes e disponibilidade) já estão implementados. O resto ainda é proposta. As decisões em aberto estão em **Pendências**.
+> Fase de CRUD. **Venue** (locais, setores e assentos), **Event**, **Tickets** (lotes e disponibilidade) e **Booking** (reserve, confirm, cancel e minhas compras) estão implementados. As decisões em aberto estão em **Pendências**.
 
 ## Resumo
 
@@ -106,8 +106,8 @@ erDiagram
         uuid batch_id FK
         numeric price "copiado do lote"
         varchar status "available | reserved | sold"
-        uuid booking_id FK "booking que segura agora, null se livre (entra com Booking)"
-        timestamptz reserved_until "null se não reservado (entra com Booking)"
+        uuid booking_id FK "booking que segura agora, null se livre"
+        timestamptz reserved_until "null se não reservado"
         xid xmin "concurrency token do Postgres"
     }
 
@@ -121,6 +121,7 @@ erDiagram
         timestamptz confirmed_at
         varchar payment_reference "id do pagamento (fake agora, Stripe depois)"
         timestamptz created_at
+        xid xmin "concurrency token do Postgres"
     }
 
     booking_items {
@@ -277,7 +278,7 @@ Os tickets são inseridos com SQL em massa (`INSERT ... SELECT` com `uuidv7()` e
 | `reserved` | preso a uma booking `pending` até `reserved_until` |
 | `sold` | booking confirmada |
 
-**Expiração sem job.** Um ticket `reserved` com `reserved_until` no passado conta como livre. A reserva seguinte simplesmente o pega de volta. Não precisa de job nem de Redis por enquanto.
+**Expiração sem job.** Um ticket `reserved` com `reserved_until` no passado conta como livre: a disponibilidade e o mapa de assentos já o mostram livre, e a reserva seguinte simplesmente o pega de volta. Não precisa de job nem de Redis por enquanto.
 
 **Concorrência.** Dois users reservando o mesmo ticket ao mesmo tempo não podem os dois conseguir. A reserva é um update condicional:
 
@@ -288,7 +289,13 @@ WHERE id = ANY(@ticketIds)
   AND (status = 'available' OR (status = 'reserved' AND reserved_until < now()));
 ```
 
-Se o número de linhas alteradas for menor que o número de tickets pedidos, a reserva falha inteira (tudo ou nada) e a transação volta. O `xmin` como concurrency token cobre os outros updates feitos pelo EF.
+Se o número de linhas alteradas for menor que o número de tickets pedidos, a reserva falha inteira (`409 TicketsUnavailable`, tudo ou nada) e a transação volta. Um update concorrente na mesma linha faz o segundo esperar o primeiro e reavaliar o `WHERE`, então ele não pega o ticket.
+
+Na pista o user não escolhe ticket. A API pega N tickets livres do lote atual (o de menor número com ticket livre) com `FOR UPDATE SKIP LOCKED`, para compradores simultâneos pegarem linhas diferentes em vez de fazer fila nas mesmas. Uma reserva não atravessa lotes: se o lote atual não tem a quantidade pedida, dá `409 TicketsUnavailable`.
+
+O `xmin` como concurrency token cobre os updates feitos pelo EF: um confirm e um cancel da mesma booking ao mesmo tempo não ganham os dois (`409 Conflict`).
+
+O teste de concorrência (`tests/.../Integration/BookingConcurrencyTests.cs`) roda num PostgreSQL de verdade (Testcontainers): dois users reservando o mesmo assento 20 vezes seguidas (sempre 1 ganha), 10 users disputando 5 lugares de pista (nunca vende a mais) e a reserva vencida pega pelo próximo. Sem Docker, o teste é pulado.
 
 ### `bookings` e `booking_items`
 
@@ -305,7 +312,41 @@ Se o número de linhas alteradas for menor que o número de tickets pedidos, a r
 | `cancelled` | o user cancelou. Os tickets voltam a `available` |
 | `expired` | passou do `expires_at` sem confirm |
 
-Como não há job, uma booking `pending` vencida é marcada `expired` quando alguém a lê ou tenta confirmar.
+Como não há job, uma booking `pending` vencida é marcada `expired` (e os tickets que ela ainda segura voltam a `available`) quando alguém a lê, confirma, cancela ou lista as próprias compras.
+
+**Reserve** (`POST /api/bookings`):
+
+```json
+{
+  "eventId": "...",
+  "ticketIds": ["..."],
+  "generalAdmission": [{ "sectionId": "...", "quantity": 2 }]
+}
+```
+
+- `ticketIds`: assentos, com o `ticketId` do mapa de assentos. Cada um no máximo uma vez.
+- `generalAdmission`: pista, por setor e quantidade (a pista não é listada ticket a ticket). Cada setor no máximo uma vez.
+- No máximo **10 ingressos por booking**, somando os dois.
+- O preço de cada item é copiado do ticket na hora da reserva, e o `total_amount` é a soma.
+
+**Quem vê a booking:** só o dono e o admin. Para os outros, a booking não existe (`404 BookingNotFound`, não `403`), porque ela é privada.
+
+**Cancel:** só de booking `pending`. Booking `confirmed` não se cancela agora (reembolso entra com o Stripe).
+
+Erros:
+
+| Caso | Erro |
+|---|---|
+| Evento não existe ou é draft | `404 EventNotFound` |
+| Evento não `published` / já começou | `409 InvalidEventStatus` / `409 EventAlreadyStarted` |
+| Ticket que não existe, de outro evento, de pista, ou de lote que ainda não abriu; setor de `generalAdmission` que não é pista do local | `400 InvalidTickets` |
+| Algum ticket já está preso, ou a pista não tem a quantidade no lote atual | `409 TicketsUnavailable` |
+| Booking de outro user ou inexistente | `404 BookingNotFound` |
+| Confirm/cancel depois do `expires_at` | `409 BookingExpired` |
+| Confirm/cancel de booking que não está `pending` | `409 InvalidBookingStatus` |
+| Confirm com o evento cancelado no meio | `409 InvalidEventStatus` |
+| Confirm e cancel da mesma booking ao mesmo tempo | `409 Conflict` |
+| Pagamento recusado | `402 PaymentDeclined` |
 
 ## Fluxo de compra
 
@@ -323,14 +364,16 @@ sequenceDiagram
 
     C->>A: POST /api/bookings/{id}/confirm { paymentDetails }
     A->>DB: booking é do user, está pending e não venceu?
+    A->>DB: tickets sold (trava as linhas até o commit)
     A->>P: cobra total_amount
     P-->>A: aprovado (payment_reference)
-    A->>DB: booking confirmed, tickets sold
+    A->>DB: booking confirmed, commit
     A-->>C: 200 booking confirmed
 ```
 
 - O `userId` **nunca vai no body**. Ele vem da sessão (cookie). Assim um user não reserva nem confirma em nome de outro.
-- O `paymentDetails` vai direto para o `IPaymentService` e **nunca é salvo**. Hoje o service é fake e sempre aprova. Depois vira Stripe.
+- O `paymentDetails` vai direto para o `IPaymentService` e **nunca é salvo** nem logado. Hoje o service é fake (`FakePaymentService`) e sempre aprova. Depois vira Stripe.
+- Os tickets viram `sold` antes da cobrança, na mesma transação: se a cobrança for recusada, tudo volta.
 
 ## Endpoints
 
@@ -346,7 +389,7 @@ sequenceDiagram
 | `GET /api/events/{id}/tickets` (disponibilidade por setor e lote), `GET /api/events/{id}/tickets/sections/{sectionId}` (mapa de assentos) | qualquer um |
 | `POST /api/bookings` (reserve) | user logado |
 | `POST /api/bookings/{id}/confirm`, `POST /api/bookings/{id}/cancel`, `GET /api/bookings/{id}` | dono da booking, admin |
-| `GET /api/bookings/me` | user logado |
+| `GET /api/bookings/me` (minhas compras, paginado, filtro `status`) | user logado |
 
 - As rotas de leitura pública precisam de `[AllowAnonymous]`, por causa da fallback policy (ver `Docs/roles-e-autorizacao.md`). O `AuthorizationAttributesTests` precisa ser atualizado junto.
 - "Organizer dono" não cabe em atributo. A policy `AdminOrOrganizer` barra os outros roles, e o service compara o dono (`venues.created_by_id`, `events.organizer_id`) com o user logado (`CurrentUser.CanManage`).
@@ -360,14 +403,14 @@ sequenceDiagram
 - Apagar um evento `draft` apaga os tickets e lotes dele de vez (draft nunca vendeu), para não travar os setores do local.
 - Gerar ingressos de novo para o mesmo evento cria **lotes novos**, até a capacidade do setor.
 - Não dá para reservar ingresso de evento que não está `published` ou que já começou.
-- Uma booking tem tickets de um evento só.
+- Uma booking tem tickets de um evento só, e no máximo 10.
 
 ## Ordem de implementação
 
 1. ~~**Venue**~~ (com setores e assentos): feito.
 2. ~~**Event**~~ (status, organizer dono, listagem pública paginada): feito.
 3. ~~**Tickets**~~ (lotes e disponibilidade): feito.
-4. **Booking**: reserve, confirm com pagamento fake, cancel, minhas compras e teste de concorrência.
+4. ~~**Booking**~~ (reserve, confirm com pagamento fake, cancel, minhas compras e teste de concorrência): feito.
 
 ## Decisões
 
@@ -380,9 +423,11 @@ sequenceDiagram
 - **Só draft é apagado.** O evento publicado é cancelado.
 - **Ingressos em lotes.** Gerar de novo cria um lote novo no setor, em vez de ser bloqueado. Só o lote de menor número com ingresso livre vende.
 - **Evento publicado tem ingresso.** O publish exige pelo menos um ticket.
+- **`booking_items` guarda o histórico.** O `tickets.booking_id` diz só quem segura o ticket agora; as bookings expiradas e canceladas continuam com os itens.
+- **Pista é reservada por quantidade**, não por ticket id, e a API pega do lote atual.
+- **Até 10 ingressos por booking.** O limite por user por evento fica para depois.
 
 ## Pendências
 
-- [ ] **`booking_items`:** manter o histórico ou ficar só com `tickets.booking_id` (mais simples, mas perde as bookings expiradas e canceladas).
-- [ ] **Limite de ingressos** por user por evento.
+- [ ] **Limite de ingressos** por user por evento (hoje só 10 por booking).
 - [ ] **Reembolso** quando um evento `published` com vendas é cancelado (entra com o Stripe).
