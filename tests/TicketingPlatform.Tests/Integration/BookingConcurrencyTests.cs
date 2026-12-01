@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using ticketing_platform.Common;
+using ticketing_platform.Common.Telemetry;
 using ticketing_platform.Data;
 using ticketing_platform.DTOs;
 using ticketing_platform.Models;
@@ -9,6 +10,7 @@ using ticketing_platform.Repositories;
 using ticketing_platform.Services;
 using ticketing_platform.Services.Payments;
 using ticketing_platform.Services.Security;
+using TicketingPlatform.Tests.Common;
 
 namespace TicketingPlatform.Tests.Integration;
 
@@ -19,6 +21,9 @@ namespace TicketingPlatform.Tests.Integration;
 public class BookingConcurrencyTests(PostgresFixture db) : IClassFixture<PostgresFixture>
 {
     private static readonly DateTime StartNow = new(2026, 12, 1, 12, 0, 0, DateTimeKind.Utc);
+
+    // Not asserted here (BookingServiceTests covers the counters); the service just needs one.
+    private static readonly TicketingMetrics Metrics = new(new TestMeterFactory());
 
     private DateTime _now = StartNow;
 
@@ -89,6 +94,7 @@ public class BookingConcurrencyTests(PostgresFixture db) : IClassFixture<Postgre
             new TicketRepository(context),
             new FakePaymentService(),
             time.Object,
+            Metrics,
             NullLogger<BookingService>.Instance);
     }
 

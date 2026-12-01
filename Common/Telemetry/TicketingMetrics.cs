@@ -1,0 +1,58 @@
+using System.Diagnostics.Metrics;
+
+namespace ticketing_platform.Common.Telemetry;
+
+/// <summary>
+/// Business metrics, exported by OpenTelemetry to Prometheus (see <c>Docs/observabilidade.md</c>). HTTP latency and
+/// database calls are already measured by the ASP.NET Core and Npgsql instrumentation, so only domain events live here.
+/// Never tag them with ids (user, booking, event): every distinct value is a new time series.
+/// </summary>
+public sealed class TicketingMetrics
+{
+    public const string MeterName = "TicketingPlatform";
+
+    private readonly Counter<long> _bookingsReserved;
+    private readonly Counter<long> _ticketsReserved;
+    private readonly Counter<long> _reserveConflicts;
+    private readonly Counter<long> _bookingsConfirmed;
+    private readonly Counter<long> _paymentsDeclined;
+    private readonly Counter<long> _bookingsCancelled;
+    private readonly Counter<long> _bookingsExpired;
+
+    public TicketingMetrics(IMeterFactory meterFactory)
+    {
+        var meter = meterFactory.Create(MeterName);
+
+        _bookingsReserved = meter.CreateCounter<long>(
+            "ticketing.bookings.reserved", "{booking}", "Bookings that held their tickets.");
+        _ticketsReserved = meter.CreateCounter<long>(
+            "ticketing.bookings.tickets_reserved", "{ticket}", "Tickets held by new bookings.");
+        _reserveConflicts = meter.CreateCounter<long>(
+            "ticketing.bookings.reserve_conflicts", "{booking}",
+            "Reserves refused because another booking took the tickets first.");
+        _bookingsConfirmed = meter.CreateCounter<long>(
+            "ticketing.bookings.confirmed", "{booking}", "Bookings paid and confirmed.");
+        _paymentsDeclined = meter.CreateCounter<long>(
+            "ticketing.bookings.payment_declined", "{booking}", "Confirmations refused by the payment provider.");
+        _bookingsCancelled = meter.CreateCounter<long>(
+            "ticketing.bookings.cancelled", "{booking}", "Bookings cancelled by their user.");
+        _bookingsExpired = meter.CreateCounter<long>(
+            "ticketing.bookings.expired", "{booking}", "Bookings whose hold ran out before confirmation.");
+    }
+
+    public void BookingReserved(int ticketCount)
+    {
+        _bookingsReserved.Add(1);
+        _ticketsReserved.Add(ticketCount);
+    }
+
+    public void ReserveConflict() => _reserveConflicts.Add(1);
+
+    public void BookingConfirmed() => _bookingsConfirmed.Add(1);
+
+    public void PaymentDeclined() => _paymentsDeclined.Add(1);
+
+    public void BookingCancelled() => _bookingsCancelled.Add(1);
+
+    public void BookingExpired() => _bookingsExpired.Add(1);
+}

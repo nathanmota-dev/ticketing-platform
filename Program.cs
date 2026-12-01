@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using ticketing_platform.Common;
+using ticketing_platform.Common.Telemetry;
 using ticketing_platform.Data;
 using ticketing_platform.DTOs;
 using ticketing_platform.Models;
@@ -15,6 +16,9 @@ using ticketing_platform.Services.Payments;
 using ticketing_platform.Services.Security;
 
 var builder = WebApplication.CreateBuilder(args);
+
+// Traces, metrics and logs to the OpenTelemetry Collector (docker-compose). See Docs/observabilidade.md.
+builder.AddTelemetry();
 
 var databaseSettings = builder.Configuration
     .GetSection(DatabaseSettings.SectionName)

@@ -33,7 +33,12 @@ flowchart LR
 - .NET 10 (ASP.NET Core)
 - PostgreSQL
 - Entity Framework Core
+- OpenTelemetry + Grafana (traces, métricas e logs)
 - Redis
 - RabbitMQ
 
 A arquitetura vai crescer aos poucos à medida que o projeto evolui.
+
+## Observabilidade
+
+A API envia traces, métricas e logs com o **OpenTelemetry SDK**, por OTLP, para um **OTel Collector**. O Collector repassa tudo para Tempo, Loki e Prometheus, e o **Grafana** (http://localhost:3001) consulta os três. Em desenvolvimento, tudo roda no container `otel-lgtm` do `docker-compose.yml`. Arquitetura, portas e consultas de exemplo em [`Docs/observabilidade.md`](Docs/observabilidade.md).

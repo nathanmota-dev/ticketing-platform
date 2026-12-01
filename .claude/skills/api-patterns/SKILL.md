@@ -142,6 +142,7 @@ public sealed class EventService(IEventRepository eventRepository, ILogger<Event
 - The interface documents each method with `<summary>` listing the error codes it can fail with: `Fails with <see cref="ErrorCode.UserNotFound"/>.`
 - Normalize input before use (`EmailNormalizer.Normalize`, `Trim()`).
 - Log state changes with structured ids: `logger.LogInformation("User {UserId} created", user.Id);`. Never log passwords, hashes, cookies or emails of failed logins.
+- Logs, HTTP and database calls already reach OpenTelemetry (`Common/Telemetry/TelemetryExtensions.cs`). Count business events in `Common/Telemetry/TicketingMetrics.cs` (inject it, add a method per event) and never tag a metric with ids: every distinct value is a new time series. Assert counters with `MetricCollector<long>` and `TestMeterFactory` (see `BookingServiceTests`).
 - Reuse other services instead of duplicating rules (e.g. `AuthService.RegisterAsync` calls `IUserService.CreateAsync`).
 - Changes that affect who the user is (roles, email, password, delete) must revoke sessions with `ISessionRepository.RevokeAllForUserAsync` before the `SaveChangesAsync`. When the user changes their own data, use `RevokeOthersForUserAsync` to keep the current session, and have the controller re-issue its cookie.
 

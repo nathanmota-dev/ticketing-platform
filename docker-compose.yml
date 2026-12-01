@@ -18,5 +18,26 @@ services:
       timeout: 5s
       retries: 10
 
+  # Observability in one container: OTel Collector + Tempo (traces) + Loki (logs) + Prometheus (metrics) + Grafana.
+  # The API sends OTLP to the Collector, which forwards each signal to its store. See Docs/observabilidade.md.
+  otel-lgtm:
+    image: grafana/otel-lgtm:0.41.2
+    container_name: ticketing-otel-lgtm
+    restart: unless-stopped
+    # HOST:CONTAINER. Change the left side freely; keep OTEL_EXPORTER_OTLP_ENDPOINT (launchSettings.json) in sync.
+    ports:
+      - "127.0.0.1:3001:3000"   # Grafana (anonymous admin, local only)
+      - "127.0.0.1:4317:4317"   # OTLP gRPC: the API sends here
+      - "127.0.0.1:4318:4318"   # OTLP HTTP
+    volumes:
+      - otel-lgtm-data:/data
+    healthcheck:
+      # run-all.sh creates this file once every component is ready.
+      test: ["CMD-SHELL", "test -f /tmp/ready"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
 volumes:
   postgres-data:
+  otel-lgtm-data:
