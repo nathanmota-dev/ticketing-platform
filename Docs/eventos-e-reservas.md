@@ -1,13 +1,13 @@
 # Eventos, ingressos e reservas (proposta)
 
-> Proposta para a fase de CRUD. **Venue** (locais, setores e assentos) e **Event** já estão implementados. O resto ainda é proposta. As decisões em aberto estão em **Pendências**.
+> Proposta para a fase de CRUD. **Venue** (locais, setores e assentos), **Event** e **Tickets** (lotes e disponibilidade) já estão implementados. O resto ainda é proposta. As decisões em aberto estão em **Pendências**.
 
 ## Resumo
 
 - Um **evento** acontece em um **local** (`venue`) e pertence a um **organizer**.
 - **Não há entidade de artista.** O nome do artista vai no `name` e na `description` do evento. O foco do MVP é escalar a venda (cache, CDN, fila), não cobrir todo o catálogo do Ticketmaster.
 - O local é dividido em **setores**. Um setor pode ter **assentos marcados** ou ser **pista** (sem assento, só capacidade).
-- Ingresso **não tem CRUD unitário**. O organizer gera os ingressos do evento **em lote**, a partir dos setores e assentos do local, com preço por setor.
+- Ingresso **não tem CRUD unitário**. O organizer gera os ingressos do evento **em lotes** (1º lote, 2º lote...), a partir dos setores e assentos do local, com preço por lote. Em cada setor, só o lote atual está à venda.
 - A compra tem duas etapas: **reserve** (segura os ingressos por 10 min) e **confirm** (paga e fecha a compra).
 - Na fase de CRUD, a reserva fica no banco. O lock no Redis do README entra depois.
 
@@ -25,6 +25,9 @@ erDiagram
     venue_sections ||--o{ seats : "tem (se for setor com assento)"
     venues ||--o{ events : "recebe"
 
+    events ||--o{ ticket_batches : "tem"
+    venue_sections ||--o{ ticket_batches : "lote do setor"
+    ticket_batches ||--o{ tickets : "gera"
     events ||--o{ tickets : "tem"
     venue_sections ||--o{ tickets : "setor do ingresso"
     seats |o--o{ tickets : "assento (null na pista)"
@@ -85,15 +88,26 @@ erDiagram
         timestamptz deleted_at
     }
 
+    ticket_batches {
+        uuid id PK
+        uuid event_id FK
+        uuid section_id FK
+        int number "1, 2, 3... por setor do evento"
+        numeric price
+        int quantity
+        timestamptz created_at
+    }
+
     tickets {
         uuid id PK
         uuid event_id FK
         uuid section_id FK
         uuid seat_id FK "null na pista"
-        numeric price
+        uuid batch_id FK
+        numeric price "copiado do lote"
         varchar status "available | reserved | sold"
-        uuid booking_id FK "booking que segura agora, null se livre"
-        timestamptz reserved_until "null se não reservado"
+        uuid booking_id FK "booking que segura agora, null se livre (entra com Booking)"
+        timestamptz reserved_until "null se não reservado (entra com Booking)"
         xid xmin "concurrency token do Postgres"
     }
 
@@ -215,14 +229,45 @@ O evento publicado sai de cena pelo `cancel`, nunca pelo `DELETE`. Assim, quando
 
 **Local apagado:** o local com evento futuro não cancelado não pode ser apagado (`409 VenueHasUpcomingEvents`). Os eventos passados de um local apagado somem junto, como os setores.
 
-### `tickets`
+### `ticket_batches` e `tickets`
 
-Um ingresso à venda de um evento. É gerado em lote:
+Um ticket é um ingresso à venda de um evento. Os tickets são gerados em **lotes** (`ticket_batches`), como os lotes de venda de show: o 1º lote mais barato e, quando ele acaba, o 2º lote mais caro.
 
-- Setor `seated`: **um ticket por assento**, com `seat_id` preenchido.
-- Setor `general_admission`: **`capacity` tickets** sem `seat_id`. Um ingresso de pista é igual a outro, então a reserva pega qualquer um livre do setor.
+```json
+POST /api/events/{eventId}/tickets
+{
+  "sections": [
+    { "sectionId": "...", "price": 200.00, "quantity": 5000 },
+    { "sectionId": "...", "price": 350.00, "rows": ["A", "B"] }
+  ]
+}
+```
 
-O `price` é por setor na geração (o organizer manda "Pista = 200, Cadeira A = 350"), mas fica gravado em cada ticket.
+Cada item do body cria **um lote novo** no setor, numerado em sequência (1, 2, 3...) dentro do setor do evento:
+
+- Setor `general_admission`: `quantity` tickets sem `seat_id`. Sem `quantity`, pega tudo o que falta. A soma dos lotes não passa da `capacity` do setor.
+- Setor `seated`: **um ticket por assento** que ainda não tem ticket no evento, com `seat_id` preenchido. O `rows` opcional limita às fileiras dadas (sem diferenciar maiúsculas). Sem `rows`, pega todas.
+- O `price` é por lote (0 a 1.000.000, até 2 casas), mas fica gravado em cada ticket.
+- Pode gerar com o evento `draft` ou `published` (lote novo durante a venda), nunca `cancelled` nem depois do início.
+
+**Só o lote atual vende.** Em cada setor, o lote à venda é o de menor número que ainda tem ticket `available`. O próximo abre quando ele esgota. Para vender fileiras com preços diferentes ao mesmo tempo, cadastre-as como setores diferentes no local. A disponibilidade já calcula o lote atual; o reserve (PR de Booking) aplica a regra.
+
+Erros da geração:
+
+| Caso | Erro |
+|---|---|
+| Setor fora do local do evento | `400 InvalidSection` |
+| `quantity` em setor `seated`, `rows` em `general_admission`, ou fileira que o setor não tem | `400 InvalidTicketBatch` |
+| `quantity` maior que o que falta, ou setor sem lugar sobrando | `409 SectionCapacityExceeded` |
+| Evento `cancelled` / já começou | `409 InvalidEventStatus` / `409 EventAlreadyStarted` |
+| Duas gerações do mesmo setor ao mesmo tempo | `409 Conflict` (índice único do número do lote) |
+
+Os tickets são inseridos com SQL em massa (`INSERT ... SELECT` com `uuidv7()` e `generate_series`), na mesma transação do lote. Um lote de 1.000.000 de tickets de pista leva uns 12 s.
+
+**Disponibilidade** (pública; um draft dá `404` para quem não é o dono nem admin):
+
+- `GET /api/events/{id}/tickets`: todos os setores do local, com `ticketCount`, o `currentBatch` (`null` se esgotou ou não foi gerado) e a lista de lotes com `quantity` e `available`. A pista nunca é listada ticket a ticket.
+- `GET /api/events/{id}/tickets/sections/{sectionId}`: o setor e o mapa de assentos. Cada assento vem com o ticket, o lote, o preço e o status `available` (ticket livre do lote atual), `taken` (reservado ou vendido) ou `not_on_sale` (sem ticket, ou ticket de um lote que ainda não abriu). Na pista, `seats` vem vazio.
 
 **Status do ticket:**
 
@@ -297,8 +342,8 @@ sequenceDiagram
 | `GET /api/events` (só `published`, paginado, filtros `search`, `city`, `category`, `from`, `to`), `GET /api/events/{id}` (draft só para o dono e o admin) | qualquer um |
 | `POST /api/events`, `GET /api/events/mine` (eventos do caller, todos os status) | organizer, admin |
 | `PUT/DELETE /api/events/{id}`, `POST /api/events/{id}/publish`, `POST /api/events/{id}/cancel` | organizer dono, admin |
-| `POST /api/events/{id}/tickets` (gera em lote, preço por setor) | organizer dono, admin |
-| `GET /api/events/{id}/tickets` (disponibilidade por setor e assento) | qualquer um |
+| `POST /api/events/{id}/tickets` (gera um lote por setor) | organizer dono, admin |
+| `GET /api/events/{id}/tickets` (disponibilidade por setor e lote), `GET /api/events/{id}/tickets/sections/{sectionId}` (mapa de assentos) | qualquer um |
 | `POST /api/bookings` (reserve) | user logado |
 | `POST /api/bookings/{id}/confirm`, `POST /api/bookings/{id}/cancel`, `GET /api/bookings/{id}` | dono da booking, admin |
 | `GET /api/bookings/me` | user logado |
@@ -310,8 +355,10 @@ sequenceDiagram
 
 - **Evento com ingresso vendido não é apagado**, só cancelado.
 - **Local com evento futuro não é apagado** (`409 VenueHasUpcomingEvents`).
-- Depois de gerar os ingressos, o evento **não troca de local**, e setores e assentos usados não podem ser editados nem removidos. (entra no PR de Tickets)
-- Gerar ingressos de novo para o mesmo evento é bloqueado (ou só gera os setores que faltam; ver Pendências).
+- Depois de gerar os ingressos, o evento **não troca de local** (`409 EventHasTickets`), e setores com ticket não podem ser editados nem removidos (`409 SectionHasTickets`).
+- Evento **sem ingresso não é publicado** (`409 EventHasNoTickets`).
+- Apagar um evento `draft` apaga os tickets e lotes dele de vez (draft nunca vendeu), para não travar os setores do local.
+- Gerar ingressos de novo para o mesmo evento cria **lotes novos**, até a capacidade do setor.
 - Não dá para reservar ingresso de evento que não está `published` ou que já começou.
 - Uma booking tem tickets de um evento só.
 
@@ -319,7 +366,7 @@ sequenceDiagram
 
 1. ~~**Venue**~~ (com setores e assentos): feito.
 2. ~~**Event**~~ (status, organizer dono, listagem pública paginada): feito.
-3. **Tickets**: geração em lote e disponibilidade.
+3. ~~**Tickets**~~ (lotes e disponibilidade): feito.
 4. **Booking**: reserve, confirm com pagamento fake, cancel, minhas compras e teste de concorrência.
 
 ## Decisões
@@ -331,10 +378,11 @@ sequenceDiagram
 - **Categoria do evento é texto livre.** O front sugere as comuns num select e aceita outra. Se precisar, um `GET /api/events/categories` com as categorias distintas dos eventos publicados alimenta esse select.
 - **Filtro de data por intervalo `from`/`to`**, não por dia, e o padrão é só eventos futuros.
 - **Só draft é apagado.** O evento publicado é cancelado.
+- **Ingressos em lotes.** Gerar de novo cria um lote novo no setor, em vez de ser bloqueado. Só o lote de menor número com ingresso livre vende.
+- **Evento publicado tem ingresso.** O publish exige pelo menos um ticket.
 
 ## Pendências
 
 - [ ] **`booking_items`:** manter o histórico ou ficar só com `tickets.booking_id` (mais simples, mas perde as bookings expiradas e canceladas).
-- [ ] **Gerar ingressos de novo:** bloquear ou permitir para setores novos.
 - [ ] **Limite de ingressos** por user por evento.
 - [ ] **Reembolso** quando um evento `published` com vendas é cancelado (entra com o Stripe).

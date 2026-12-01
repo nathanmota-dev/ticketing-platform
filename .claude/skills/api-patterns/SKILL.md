@@ -104,16 +104,16 @@ by the `InvalidModelStateResponseFactory` in `Program.cs` (camelCase field names
 | 200 | GET, PUT, login | |
 | 201 | POST that creates, with `Location` (without it when the caller can't read the resource) | |
 | 204 | DELETE, logout | |
-| 400 | Validation or bad references | `InvalidParameters`, `InvalidRoles`, `InvalidCurrentPassword`, `InvalidVenue` |
+| 400 | Validation or bad references | `InvalidParameters`, `InvalidRoles`, `InvalidCurrentPassword`, `InvalidVenue`, `InvalidSection`, `InvalidTicketBatch` |
 | 401 | No valid session, wrong credentials | `Unauthorized`, `InvalidCredentials` |
 | 403 | Logged in but not allowed | `Forbidden` |
 | 403 | Not the owner of the resource (checked in the service) | `Forbidden` |
 | 404 | Resource missing (soft-deleted counts as missing; so does a draft event the caller can't see) | `UserNotFound`, `VenueNotFound`, `VenueSectionNotFound`, `EventNotFound` |
-| 409 | Conflicts with existing data or the resource's status | `EmailAlreadyInUse`, `Conflict`, `LastAdmin`, `SectionNameInUse`, `LastVenueSection`, `VenueHasUpcomingEvents`, `InvalidEventStatus`, `EventAlreadyStarted` |
+| 409 | Conflicts with existing data or the resource's status | `EmailAlreadyInUse`, `Conflict`, `LastAdmin`, `SectionNameInUse`, `LastVenueSection`, `VenueHasUpcomingEvents`, `InvalidEventStatus`, `EventAlreadyStarted`, `EventHasNoTickets`, `SectionCapacityExceeded`, `EventHasTickets`, `SectionHasTickets` |
 | 500 | Unexpected exception | `InternalError` |
 
 Adding an error:
-1. Add it to `Common/ErrorCode.cs` with a `<summary>`, in the right range: `1xxx` generic, `2xxx` users, `3xxx` auth, `4xxx` venues, `5xxx` events. Start a new thousand for a new domain (e.g. `6xxx` tickets).
+1. Add it to `Common/ErrorCode.cs` with a `<summary>`, in the right range: `1xxx` generic, `2xxx` users, `3xxx` auth, `4xxx` venues, `5xxx` events, `6xxx` tickets. Start a new thousand for a new domain (e.g. `7xxx` bookings).
 2. Map it in `Common/ErrorCatalog.cs` to a status and a short English message. The catalog is the only place that knows the HTTP status.
 3. `ErrorCatalogTests` checks every code has an entry.
 
@@ -151,6 +151,7 @@ public sealed class EventService(IEventRepository eventRepository, ILogger<Event
 - `Include` the navigations the DTO needs (e.g. `Include(u => u.Roles)`).
 - Writes (`Add`, field changes, `MarkUpdated`) are only persisted by `SaveChangesAsync`. Several repositories share the scoped DbContext, so one `SaveChangesAsync` commits all of them together.
 - Text search uses `EF.Functions.ILike` with `LikePattern.Contains(term)` (partial) or `LikePattern.Escape(term)` (exact, case-insensitive) from `Common/LikePattern.cs`.
+- Bulk inserts (thousands of rows) skip the change tracker: `Database.ExecuteSqlAsync` with an interpolated `INSERT ... SELECT` (`uuidv7()`, `generate_series`), inside a transaction from the repository (`BeginTransactionAsync`). They run right away, not on `SaveChangesAsync` (see `TicketRepository`).
 - EF can't translate an `OrderBy` over a projection into a record/class constructor: project to an anonymous type, order, `ToListAsync`, then map (see `VenueRepository.GetRowSummariesAsync`).
 
 ## Models and database

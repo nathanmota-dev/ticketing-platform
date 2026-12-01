@@ -2,7 +2,7 @@
   "info": {
     "name": "Ticketing Platform - Users",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
-    "description": "Operações principais de auth, do CRUD de users, do CRUD de locais (venues) e do CRUD de eventos. Rode a collection inteira no Collection Runner, na ordem: o Postman guarda o cookie `ticketing.session` do último login e manda nos requests seguintes.\n\nA pasta `2. Users (admin)` loga com `adminEmail`/`adminPassword`; esse admin precisa existir no banco (local: `admin@admin.com` / `admin`).\n\nA pasta `3. Venues (organizer)` usa o admin só para criar um organizer; depois loga como esse organizer, que cadastra e edita o próprio local.\n\nA pasta `4. Events (organizer)` reusa o organizer da pasta 3: cadastra um local, cria um evento (draft), publica, lista, cancela e apaga um rascunho. Rode a pasta 3 antes.\n\nTroque `baseUrl` nas variáveis da collection se a API não estiver em http://localhost:5158."
+    "description": "Operações principais de auth, do CRUD de users, do CRUD de locais (venues), do CRUD de eventos e da geração de ingressos. Rode a collection inteira no Collection Runner, na ordem: o Postman guarda o cookie `ticketing.session` do último login e manda nos requests seguintes.\n\nA pasta `2. Users (admin)` loga com `adminEmail`/`adminPassword`; esse admin precisa existir no banco (local: `admin@admin.com` / `admin`).\n\nA pasta `3. Venues (organizer)` usa o admin só para criar um organizer; depois loga como esse organizer, que cadastra e edita o próprio local.\n\nA pasta `4. Events (organizer)` reusa o organizer da pasta 3: cadastra um local, cria um evento (draft), gera os ingressos, publica, lista, cancela e apaga um rascunho. Rode a pasta 3 antes.\n\nA pasta `5. Tickets (organizer)` também reusa o organizer da pasta 3: cadastra um local com pista e cadeiras, cria um evento, gera o 1º e o 2º lote, publica e consulta a disponibilidade e o mapa de assentos.\n\nTroque `baseUrl` nas variáveis da collection se a API não estiver em http://localhost:5158."
   },
   "item": [
     {
@@ -257,15 +257,6 @@
                 "value": "application/json"
               }
             ],
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"email\": \"{{adminEmail}}\",\n  \"password\": \"{{adminPassword}}\"\n}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
-            },
             "url": {
               "raw": "{{baseUrl}}/api/auth/login",
               "host": [
@@ -276,6 +267,15 @@
                 "auth",
                 "login"
               ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{adminEmail}}\",\n  \"password\": \"{{adminPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
             }
           }
         },
@@ -1211,7 +1211,8 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test(\"Status 201\", () => pm.response.to.have.status(201));",
-                  "pm.collectionVariables.set(\"venueId\", pm.response.json().id);"
+                  "pm.collectionVariables.set(\"venueId\", pm.response.json().id);",
+                  "pm.collectionVariables.set(\"eventSectionId\", pm.response.json().sections[0].id);"
                 ]
               }
             }
@@ -1228,6 +1229,15 @@
                 "value": "application/json"
               }
             ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Allianz Parque\",\n  \"address\": \"Av. Francisco Matarazzo, 1705\",\n  \"city\": \"São Paulo\",\n  \"state\": \"SP\",\n  \"country\": \"BR\",\n  \"sections\": [\n    {\n      \"name\": \"Pista\",\n      \"type\": \"general_admission\",\n      \"capacity\": 15000\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
             "url": {
               "raw": "{{baseUrl}}/api/venues",
               "host": [
@@ -1237,15 +1247,6 @@
                 "api",
                 "venues"
               ]
-            },
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"name\": \"Allianz Parque\",\n  \"address\": \"Av. Francisco Matarazzo, 1705\",\n  \"city\": \"São Paulo\",\n  \"state\": \"SP\",\n  \"country\": \"BR\",\n  \"sections\": [\n    {\n      \"name\": \"Pista\",\n      \"type\": \"general_admission\",\n      \"capacity\": 15000\n    }\n  ]\n}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
             }
           }
         },
@@ -1404,7 +1405,55 @@
           }
         },
         {
-          "name": "32. Publicar evento",
+          "name": "32. Gerar ingressos",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 201\", () => pm.response.to.have.status(201));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"sections\": [\n    {\n      \"sectionId\": \"{{eventSectionId}}\",\n      \"price\": 200.0\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/events/{{eventId}}/tickets",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "events",
+                "{{eventId}}",
+                "tickets"
+              ]
+            }
+          }
+        },
+        {
+          "name": "33. Publicar evento",
           "event": [
             {
               "listen": "test",
@@ -1439,7 +1488,7 @@
           }
         },
         {
-          "name": "33. Listar eventos (público)",
+          "name": "34. Listar eventos (público)",
           "event": [
             {
               "listen": "test",
@@ -1490,7 +1539,7 @@
           }
         },
         {
-          "name": "34. Buscar evento por id",
+          "name": "35. Buscar evento por id",
           "event": [
             {
               "listen": "test",
@@ -1524,7 +1573,7 @@
           }
         },
         {
-          "name": "35. Cancelar evento",
+          "name": "36. Cancelar evento",
           "event": [
             {
               "listen": "test",
@@ -1559,7 +1608,7 @@
           }
         },
         {
-          "name": "36. Criar rascunho para apagar",
+          "name": "37. Criar rascunho para apagar",
           "event": [
             {
               "listen": "test",
@@ -1606,14 +1655,14 @@
           }
         },
         {
-          "name": "37. Apagar rascunho",
+          "name": "38. Apagar rascunho",
           "event": [
             {
               "listen": "prerequest",
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "// Só draft pode ser apagado; o evento publicado é cancelado (35)."
+                  "// Só draft pode ser apagado; o evento publicado é cancelado (36)."
                 ]
               }
             },
@@ -1649,7 +1698,405 @@
           }
         },
         {
-          "name": "38. Logout do organizer",
+          "name": "39. Logout do organizer",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 204\", () => pm.response.to.have.status(204));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/logout",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "logout"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "5. Tickets (organizer)",
+      "item": [
+        {
+          "name": "40. Login como organizer",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "login"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{organizerEmail}}\",\n  \"password\": \"s3nha-forte\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "41. Criar local com pista e cadeiras",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 201\", () => pm.response.to.have.status(201));",
+                  "const venue = pm.response.json();",
+                  "pm.collectionVariables.set(\"venueId\", venue.id);",
+                  "pm.collectionVariables.set(\"pistaSectionId\", venue.sections.find(s => s.type === \"general_admission\").id);",
+                  "pm.collectionVariables.set(\"seatedSectionId\", venue.sections.find(s => s.type === \"seated\").id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Estádio do Morumbi\",\n  \"address\": \"Praça Roberto Gomes Pedrosa, 1\",\n  \"city\": \"São Paulo\",\n  \"state\": \"SP\",\n  \"country\": \"BR\",\n  \"sections\": [\n    {\n      \"name\": \"Pista\",\n      \"type\": \"general_admission\",\n      \"capacity\": 1000\n    },\n    {\n      \"name\": \"Cadeira Inferior A\",\n      \"type\": \"seated\",\n      \"rows\": [\n        {\n          \"label\": \"A\",\n          \"seatCount\": 10\n        },\n        {\n          \"label\": \"B\",\n          \"seatCount\": 10\n        }\n      ]\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/venues",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "venues"
+              ]
+            }
+          }
+        },
+        {
+          "name": "42. Criar evento",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// O evento precisa começar no futuro: daqui a 30 dias, com 3 horas de duração.",
+                  "const start = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);",
+                  "pm.collectionVariables.set(\"eventStartsAt\", start.toISOString());",
+                  "pm.collectionVariables.set(\"eventEndsAt\", new Date(start.getTime() + 3 * 60 * 60 * 1000).toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 201\", () => pm.response.to.have.status(201));",
+                  "pm.collectionVariables.set(\"eventId\", pm.response.json().id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Iron Maiden - Run For Your Lives\",\n  \"description\": \"Turnê Run For Your Lives no Brasil.\",\n  \"category\": \"show\",\n  \"venueId\": \"{{venueId}}\",\n  \"startsAt\": \"{{eventStartsAt}}\",\n  \"endsAt\": \"{{eventEndsAt}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "events"
+              ]
+            }
+          }
+        },
+        {
+          "name": "43. Gerar 1º lote",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 201\", () => pm.response.to.have.status(201));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"sections\": [\n    {\n      \"sectionId\": \"{{pistaSectionId}}\",\n      \"price\": 150.0,\n      \"quantity\": 600\n    },\n    {\n      \"sectionId\": \"{{seatedSectionId}}\",\n      \"price\": 400.0,\n      \"rows\": [\n        \"A\"\n      ]\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/events/{{eventId}}/tickets",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "events",
+                "{{eventId}}",
+                "tickets"
+              ]
+            }
+          }
+        },
+        {
+          "name": "44. Gerar 2º lote",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 201\", () => pm.response.to.have.status(201));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"sections\": [\n    {\n      \"sectionId\": \"{{pistaSectionId}}\",\n      \"price\": 200.0\n    },\n    {\n      \"sectionId\": \"{{seatedSectionId}}\",\n      \"price\": 300.0\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/events/{{eventId}}/tickets",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "events",
+                "{{eventId}}",
+                "tickets"
+              ]
+            }
+          }
+        },
+        {
+          "name": "45. Publicar evento",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/events/{{eventId}}/publish",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "events",
+                "{{eventId}}",
+                "publish"
+              ]
+            }
+          }
+        },
+        {
+          "name": "46. Disponibilidade por setor",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/events/{{eventId}}/tickets",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "events",
+                "{{eventId}}",
+                "tickets"
+              ]
+            }
+          }
+        },
+        {
+          "name": "47. Mapa de assentos do setor",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/events/{{eventId}}/tickets/sections/{{seatedSectionId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "events",
+                "{{eventId}}",
+                "tickets",
+                "sections",
+                "{{seatedSectionId}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "48. Logout do organizer",
           "event": [
             {
               "listen": "test",
@@ -1736,6 +2183,18 @@
     },
     {
       "key": "eventEndsAt",
+      "value": ""
+    },
+    {
+      "key": "eventSectionId",
+      "value": ""
+    },
+    {
+      "key": "pistaSectionId",
+      "value": ""
+    },
+    {
+      "key": "seatedSectionId",
       "value": ""
     }
   ]
