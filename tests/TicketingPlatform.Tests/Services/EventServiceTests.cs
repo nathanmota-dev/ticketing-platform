@@ -19,6 +19,7 @@ public class EventServiceTests
 
     private readonly Mock<IEventRepository> _events = new();
     private readonly Mock<IVenueRepository> _venues = new();
+    private readonly Mock<ITicketRepository> _tickets = new();
     private readonly EventService _service;
 
     public EventServiceTests()
@@ -26,7 +27,7 @@ public class EventServiceTests
         var time = new Mock<TimeProvider>();
         time.Setup(t => t.GetUtcNow()).Returns(Now);
 
-        _service = new EventService(_events.Object, _venues.Object, time.Object, NullLogger<EventService>.Instance);
+        _service = new EventService(_events.Object, _venues.Object, _tickets.Object, time.Object, NullLogger<EventService>.Instance);
     }
 
     private static Venue NewVenue(string name = "Allianz Parque") => new()
@@ -59,6 +60,9 @@ public class EventServiceTests
 
     private void GivenEvent(Event ev) =>
         _events.Setup(e => e.GetByIdAsync(ev.Id, It.IsAny<CancellationToken>())).ReturnsAsync(ev);
+
+    private void GivenTickets(Event ev, bool hasTickets = true) =>
+        _tickets.Setup(t => t.EventHasTicketsAsync(ev.Id, It.IsAny<CancellationToken>())).ReturnsAsync(hasTickets);
 
     private void VerifySaved(Func<Times> times) =>
         _events.Verify(e => e.SaveChangesAsync(It.IsAny<CancellationToken>()), times);
@@ -274,6 +278,36 @@ public class EventServiceTests
     }
 
     [Fact]
+    public async Task Update_FailsWithEventHasTickets_AndDoesNotSave_WhenTheVenueChangesAndTheEventHasTickets()
+    {
+        var ev = ExistingEvent();
+        var oldVenueId = ev.VenueId;
+        GivenEvent(ev);
+        GivenTickets(ev);
+        var newVenue = NewVenue("Estádio do Morumbi");
+        GivenVenue(newVenue);
+
+        var result = await _service.UpdateAsync(ev.Id, Owner, UpdateRequest(newVenue.Id));
+
+        Assert.Equal(ErrorCode.EventHasTickets, result.Error);
+        Assert.Equal(oldVenueId, ev.VenueId);
+        VerifySaved(Times.Never);
+    }
+
+    [Fact]
+    public async Task Update_KeepsTheVenue_WhenTheEventHasTickets()
+    {
+        var ev = ExistingEvent(EventStatus.Published);
+        GivenEvent(ev);
+        GivenTickets(ev);
+
+        var result = await _service.UpdateAsync(ev.Id, Owner, UpdateRequest(ev.VenueId));
+
+        Assert.True(result.IsSuccess);
+        VerifySaved(Times.Once);
+    }
+
+    [Fact]
     public async Task Update_FailsWithInvalidVenue_AndDoesNotSave_WhenTheNewVenueDoesNotExist()
     {
         var ev = ExistingEvent();
@@ -331,6 +365,7 @@ public class EventServiceTests
 
         Assert.True(result.IsSuccess);
         Assert.True(ev.IsDeleted);
+        _tickets.Verify(t => t.DeleteForEventAsync(ev.Id, It.IsAny<CancellationToken>()), Times.Once);
         VerifySaved(Times.Once);
     }
 
@@ -346,6 +381,7 @@ public class EventServiceTests
 
         Assert.Equal(ErrorCode.InvalidEventStatus, result.Error);
         Assert.False(ev.IsDeleted);
+        _tickets.Verify(t => t.DeleteForEventAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
         VerifySaved(Times.Never);
     }
 
@@ -369,6 +405,7 @@ public class EventServiceTests
     {
         var ev = ExistingEvent(EventStatus.Draft);
         GivenEvent(ev);
+        GivenTickets(ev);
 
         var result = await _service.PublishAsync(ev.Id, Owner);
 
@@ -402,6 +439,20 @@ public class EventServiceTests
         var result = await _service.PublishAsync(ev.Id, Owner);
 
         Assert.Equal(ErrorCode.EventAlreadyStarted, result.Error);
+        Assert.Equal(EventStatus.Draft, ev.Status);
+        VerifySaved(Times.Never);
+    }
+
+    [Fact]
+    public async Task Publish_FailsWithEventHasNoTickets_AndDoesNotSave_WhenNoTicketWasGenerated()
+    {
+        var ev = ExistingEvent(EventStatus.Draft);
+        GivenEvent(ev);
+        GivenTickets(ev, hasTickets: false);
+
+        var result = await _service.PublishAsync(ev.Id, Owner);
+
+        Assert.Equal(ErrorCode.EventHasNoTickets, result.Error);
         Assert.Equal(EventStatus.Draft, ev.Status);
         VerifySaved(Times.Never);
     }

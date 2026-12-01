@@ -63,6 +63,27 @@ public enum ErrorCode
     /// <summary>The venue given for the event doesn't exist.</summary>
     InvalidVenue = 5003,
 
+    /// <summary>The event has no tickets, so it can't be published.</summary>
+    EventHasNoTickets = 5004,
+
+    /// <summary>A section given for the tickets isn't a section of the event's venue.</summary>
+    InvalidSection = 6000,
+
+    /// <summary>
+    /// A batch doesn't match its section: <c>quantity</c> sent for a seated section, <c>rows</c> sent for a
+    /// general admission section, or a row the section doesn't have.
+    /// </summary>
+    InvalidTicketBatch = 6001,
+
+    /// <summary>The section doesn't have that many places without a ticket (or has none left).</summary>
+    SectionCapacityExceeded = 6002,
+
+    /// <summary>The event already has tickets, so its venue can't change.</summary>
+    EventHasTickets = 6003,
+
+    /// <summary>The section has tickets, so it can't be edited or deleted.</summary>
+    SectionHasTickets = 6004,
+
     /// <summary>An unexpected error happened on the server.</summary>
     InternalError = 9000
 }

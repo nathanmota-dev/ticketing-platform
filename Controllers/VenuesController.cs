@@ -181,7 +181,7 @@ public sealed class VenuesController(IVenueService venueService) : ApiController
     /// <response code="401">Not logged in (<c>Unauthorized</c>).</response>
     /// <response code="403">Not an admin, or an organizer who didn't create the venue (<c>Forbidden</c>).</response>
     /// <response code="404">No venue (<c>VenueNotFound</c>) or section (<c>VenueSectionNotFound</c>) with this id.</response>
-    /// <response code="409">Another section of the venue has this name (<c>SectionNameInUse</c>).</response>
+    /// <response code="409">Another section of the venue has this name (<c>SectionNameInUse</c>), or the section has tickets (<c>SectionHasTickets</c>).</response>
     [HttpPut("{id:guid}/sections/{sectionId:guid}")]
     [Authorize(Policy = AuthorizationPolicies.AdminOrOrganizer)]
     [ProducesResponseType<VenueSectionResponse>(StatusCodes.Status200OK)]
@@ -212,7 +212,7 @@ public sealed class VenuesController(IVenueService venueService) : ApiController
     /// <response code="401">Not logged in (<c>Unauthorized</c>).</response>
     /// <response code="403">Not an admin, or an organizer who didn't create the venue (<c>Forbidden</c>).</response>
     /// <response code="404">No venue (<c>VenueNotFound</c>) or section (<c>VenueSectionNotFound</c>) with this id.</response>
-    /// <response code="409">It's the venue's only section (<c>LastVenueSection</c>).</response>
+    /// <response code="409">It's the venue's only section (<c>LastVenueSection</c>), or the section has tickets (<c>SectionHasTickets</c>).</response>
     [HttpDelete("{id:guid}/sections/{sectionId:guid}")]
     [Authorize(Policy = AuthorizationPolicies.AdminOrOrganizer)]
     [ProducesResponseType(StatusCodes.Status204NoContent)]

@@ -39,6 +39,8 @@ public class AuthorizationAttributesTests
                 $"{nameof(EventsController)}.{nameof(EventsController.GetById)}",
                 $"{nameof(EventsController)}.{nameof(EventsController.List)}",
                 $"{nameof(HealthController)}.{nameof(HealthController.Get)}",
+                $"{nameof(TicketsController)}.{nameof(TicketsController.GetAvailability)}",
+                $"{nameof(TicketsController)}.{nameof(TicketsController.GetSectionSeats)}",
                 $"{nameof(VenuesController)}.{nameof(VenuesController.GetById)}",
                 $"{nameof(VenuesController)}.{nameof(VenuesController.List)}"
             ],

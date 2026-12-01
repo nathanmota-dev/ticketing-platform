@@ -9,6 +9,7 @@ namespace ticketing_platform.Services;
 public sealed class VenueService(
     IVenueRepository venueRepository,
     IEventRepository eventRepository,
+    ITicketRepository ticketRepository,
     TimeProvider timeProvider,
     ILogger<VenueService> logger) : IVenueService
 {
@@ -159,7 +160,11 @@ public sealed class VenueService(
             return ServiceResult<VenueSectionResponse>.Failure(ErrorCode.SectionNameInUse);
         }
 
-        // TODO(tickets): refuse when the section already has tickets.
+        if (await ticketRepository.SectionHasTicketsAsync(section.Id, cancellationToken))
+        {
+            return ServiceResult<VenueSectionResponse>.Failure(ErrorCode.SectionHasTickets);
+        }
+
         ApplySection(section, request);
 
         // Seats are rebuilt from the rows. The delete and the inserts are saved together.
@@ -199,7 +204,11 @@ public sealed class VenueService(
             return ServiceResult.Failure(ErrorCode.LastVenueSection);
         }
 
-        // TODO(tickets): refuse when the section already has tickets.
+        if (await ticketRepository.SectionHasTicketsAsync(section.Id, cancellationToken))
+        {
+            return ServiceResult.Failure(ErrorCode.SectionHasTickets);
+        }
+
         venueRepository.RemoveSection(section);
         venueRepository.MarkUpdated(venue);
         await venueRepository.SaveChangesAsync(cancellationToken);
