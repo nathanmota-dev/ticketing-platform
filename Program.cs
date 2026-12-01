@@ -36,6 +36,8 @@ builder.Services.AddScoped<IRoleRepository, RoleRepository>();
 builder.Services.AddScoped<ISessionRepository, SessionRepository>();
 builder.Services.AddScoped<IUserService, UserService>();
 builder.Services.AddScoped<IAuthService, AuthService>();
+builder.Services.AddScoped<IVenueRepository, VenueRepository>();
+builder.Services.AddScoped<IVenueService, VenueService>();
 builder.Services.AddSingleton<IPasswordHasher, BCryptPasswordHasher>();
 
 var authSection = builder.Configuration.GetSection(AuthSettings.SectionName);
@@ -73,7 +75,8 @@ builder.Services
 // Every route needs a logged-in user unless it has [AllowAnonymous], so a new controller is closed by default.
 builder.Services.AddAuthorizationBuilder()
     .SetFallbackPolicy(new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build())
-    .AddPolicy(AuthorizationPolicies.AdminOnly, policy => policy.RequireRole(Role.Names.Admin));
+    .AddPolicy(AuthorizationPolicies.AdminOnly, policy => policy.RequireRole(Role.Names.Admin))
+    .AddPolicy(AuthorizationPolicies.AdminOrOrganizer, policy => policy.RequireRole(Role.Names.Admin, Role.Names.Organizer));
 
 builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
 // Required by UseExceptionHandler(); GlobalExceptionHandler writes the actual response.

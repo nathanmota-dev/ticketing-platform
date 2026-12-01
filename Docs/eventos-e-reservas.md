@@ -1,6 +1,6 @@
 # Eventos, ingressos e reservas (proposta)
 
-> Proposta para a fase de CRUD. Nada aqui está implementado ainda. As decisões em aberto estão em **Pendências**.
+> Proposta para a fase de CRUD. **Venue já está implementado** (locais, setores e assentos). O resto ainda é proposta. As decisões em aberto estão em **Pendências**.
 
 ## Resumo
 
@@ -17,6 +17,7 @@
 
 ```mermaid
 erDiagram
+    users ||--o{ venues : "cadastra"
     users ||--o{ events : "organiza"
     users ||--o{ bookings : "faz"
 
@@ -45,6 +46,7 @@ erDiagram
         varchar city
         varchar state
         varchar country
+        uuid created_by_id FK "users.id (dono)"
         timestamptz created_at
         timestamptz updated_at
         bool is_deleted
@@ -56,14 +58,15 @@ erDiagram
         uuid venue_id FK
         varchar name "ex.: Pista, Cadeira Superior A"
         varchar type "seated | general_admission"
-        int capacity "na pista, quantos ingressos cabem"
+        int capacity "pista: vem do request; com assento: nº de assentos"
     }
 
     seats {
         uuid id PK
         uuid section_id FK
-        varchar row "ex.: F"
-        varchar number "ex.: 12"
+        varchar row_label "ex.: F"
+        int row_position "ordem da fileira no setor"
+        int number "1..N dentro da fileira"
     }
 
     events {
@@ -119,9 +122,10 @@ erDiagram
 
 Isso é o "seatMap" do diagrama original, quebrado em tabelas.
 
-- **`venues`**: o local. O endereço fica separado (`city`, `state`, `country`) para a busca filtrar por cidade.
+- **`venues`**: o local. O endereço fica separado (`city`, `state`, `country`) para a busca filtrar por cidade. O `created_by_id` é o dono: quem cadastrou.
 - **`venue_sections`**: os setores do local. O `type` diz se o setor tem assento marcado (`seated`) ou é pista (`general_admission`).
-- **`seats`**: só existem em setor `seated`. Cada linha é um assento (fila + número). Em setor `seated`, a capacidade é a contagem de assentos. Em pista, vale o `capacity`.
+- **`seats`**: só existem em setor `seated`. Cada linha é um assento (fileira + número). O `row_position` guarda a ordem das fileiras, para "Z" vir antes de "AA".
+- **`capacity`** fica gravada nos dois tipos. Na pista vem do request. No setor com assento, a API grava a contagem de assentos.
 
 Exemplo de um estádio:
 
@@ -148,12 +152,41 @@ POST /api/venues
 }
 ```
 
-Validação de cada setor:
+O setor com assento é descrito por **fileiras + quantidade**, e a API gera os assentos numerados de 1 a N em cada fileira:
 
-| `type` | `capacity` | `seats` |
+```json
+{
+  "name": "Cadeira A",
+  "type": "seated",
+  "rows": [
+    { "label": "A", "seatCount": 40 },
+    { "label": "B", "seatCount": 42 }
+  ]
+}
+```
+
+Isso vira os assentos A-1 a A-40 e B-1 a B-42, e a capacidade do setor fica 82.
+
+Validação de cada setor (erro `400 InvalidParameters`, com o campo em `errors`):
+
+| `type` | `capacity` | `rows` |
 |---|---|---|
-| `general_admission` | obrigatório | não pode vir |
-| `seated` | não vem (é a contagem de assentos) | obrigatório, pelo menos um |
+| `general_admission` | obrigatório (1 a 1.000.000) | não pode vir |
+| `seated` | não vem (é a contagem de assentos) | obrigatório: 1 a 500 fileiras, labels diferentes, 1 a 1000 assentos cada |
+
+Outros limites:
+- Um local tem de 1 a 100 setores, com nomes diferentes (sem diferenciar maiúsculas).
+- Um request gera no máximo 200.000 assentos, para uma chamada só não inserir milhões de linhas.
+
+**Quem mexe no local:**
+- A leitura (`GET`) é pública.
+- Admin e organizer cadastram locais. O organizer não depende do admin para isso.
+- Quem cadastrou é o **dono**. O organizer só edita e apaga os locais que ele mesmo cadastrou. O admin edita todos. Os outros recebem `403 Forbidden`.
+- Qualquer organizer pode **usar** qualquer local nos próprios eventos.
+
+**Setores têm rotas próprias**, então o id do setor não muda quando o local é editado. Editar um setor recria os assentos dele.
+- Apagar o único setor do local devolve `409 LastVenueSection`.
+- Nome de setor repetido no mesmo local devolve `409 SectionNameInUse`.
 
 ### `events`
 
@@ -239,8 +272,9 @@ sequenceDiagram
 
 | Rota | Quem |
 |---|---|
-| `GET /api/venues`, `GET /api/venues/{id}` (com setores e assentos) | qualquer um |
-| `POST/PUT/DELETE /api/venues`, setores e assentos | admin |
+| `GET /api/venues` (filtros `search` e `city`, paginado), `GET /api/venues/{id}` (com setores e fileiras) | qualquer um |
+| `POST /api/venues` (local + setores) | organizer, admin |
+| `PUT/DELETE /api/venues/{id}`, `POST /api/venues/{id}/sections`, `PUT/DELETE /api/venues/{id}/sections/{sectionId}` | organizer dono, admin |
 | `GET /api/events` (só `published`, paginado, filtros `city`, `date`, `category`), `GET /api/events/{id}` | qualquer um |
 | `POST /api/events` | organizer, admin |
 | `PUT/DELETE /api/events/{id}`, `POST /api/events/{id}/publish`, `POST /api/events/{id}/cancel` | organizer dono, admin |
@@ -251,20 +285,20 @@ sequenceDiagram
 | `GET /api/bookings/me` | user logado |
 
 - As rotas de leitura pública precisam de `[AllowAnonymous]`, por causa da fallback policy (ver `Docs/roles-e-autorizacao.md`). O `AuthorizationAttributesTests` precisa ser atualizado junto.
-- "Organizer dono" não cabe em atributo. É uma checagem no service, comparando `events.organizer_id` com o user logado.
+- "Organizer dono" não cabe em atributo. A policy `AdminOrOrganizer` barra os outros roles, e o service compara o dono (`venues.created_by_id`, `events.organizer_id`) com o user logado (`CurrentUser.CanManage`).
 
 ## Regras
 
 - **Evento com ingresso vendido não é apagado**, só cancelado.
-- **Local com evento futuro não é apagado.**
-- Depois de gerar os ingressos, o evento **não troca de local**, e setores e assentos usados não podem ser removidos.
+- **Local com evento futuro não é apagado.** (entra no PR de Event)
+- Depois de gerar os ingressos, o evento **não troca de local**, e setores e assentos usados não podem ser editados nem removidos. (entra no PR de Tickets)
 - Gerar ingressos de novo para o mesmo evento é bloqueado (ou só gera os setores que faltam; ver Pendências).
 - Não dá para reservar ingresso de evento que não está `published` ou que já começou.
 - Uma booking tem tickets de um evento só.
 
 ## Ordem de implementação
 
-1. **Venue** (com setores e assentos): não depende de nada.
+1. ~~**Venue**~~ (com setores e assentos): feito.
 2. **Event**: status, organizer dono, listagem pública paginada.
 3. **Tickets**: geração em lote e disponibilidade.
 4. **Booking**: reserve, confirm com pagamento fake, cancel, minhas compras e teste de concorrência.
@@ -273,11 +307,11 @@ sequenceDiagram
 
 - **Sem entidade de artista.** Seria mais um CRUD para manter sem agregar à proposta do MVP (venda escalável). Se um dia precisar de página de artista, entram `performers` e uma tabela N:N `event_performers`, sem mudar `events`.
 - **Assento é opcional.** Setor de pista não tem linhas em `seats`.
+- **Admin e organizer cadastram local.** O organizer só mexe nos locais que cadastrou. Locais duplicados entre organizers são aceitos por enquanto.
+- **Assentos por fileira + quantidade**, numerados a partir de 1. Numeração como "12A" fica de fora.
 
 ## Pendências
 
-- [ ] **Quem cadastra local:** só admin, ou organizer também. Com organizer, aparecem locais duplicados.
-- [ ] **Pista:** confirmar se entra já na primeira versão ou se todo setor tem assento.
 - [ ] **`booking_items`:** manter o histórico ou ficar só com `tickets.booking_id` (mais simples, mas perde as bookings expiradas e canceladas).
 - [ ] **Gerar ingressos de novo:** bloquear ou permitir para setores novos.
 - [ ] **Limite de ingressos** por user por evento.

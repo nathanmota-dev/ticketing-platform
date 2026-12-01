@@ -96,6 +96,41 @@ namespace ticketing_platform.Data.Migrations
                         });
                 });
 
+            modelBuilder.Entity("ticketing_platform.Models.Seat", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<int>("Number")
+                        .HasColumnType("integer")
+                        .HasColumnName("number");
+
+                    b.Property<string>("RowLabel")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)")
+                        .HasColumnName("row_label");
+
+                    b.Property<int>("RowPosition")
+                        .HasColumnType("integer")
+                        .HasColumnName("row_position");
+
+                    b.Property<Guid>("SectionId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("section_id");
+
+                    b.HasKey("Id")
+                        .HasName("pk_seats");
+
+                    b.HasIndex("SectionId", "RowLabel", "Number")
+                        .IsUnique()
+                        .HasDatabaseName("ix_seats_section_id_row_label_number");
+
+                    b.ToTable("seats", (string)null);
+                });
+
             modelBuilder.Entity("ticketing_platform.Models.User", b =>
                 {
                     b.Property<Guid>("Id")
@@ -190,6 +225,112 @@ namespace ticketing_platform.Data.Migrations
                     b.ToTable("user_sessions", (string)null);
                 });
 
+            modelBuilder.Entity("ticketing_platform.Models.Venue", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<string>("Address")
+                        .IsRequired()
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)")
+                        .HasColumnName("address");
+
+                    b.Property<string>("City")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("city");
+
+                    b.Property<string>("Country")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("country");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<Guid>("CreatedById")
+                        .HasColumnType("uuid")
+                        .HasColumnName("created_by_id");
+
+                    b.Property<DateTime?>("DeletedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("deleted_at");
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_deleted");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("name");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("state");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("Id")
+                        .HasName("pk_venues");
+
+                    b.HasIndex("City")
+                        .HasDatabaseName("ix_venues_city");
+
+                    b.HasIndex("CreatedById")
+                        .HasDatabaseName("ix_venues_created_by_id");
+
+                    b.ToTable("venues", (string)null);
+                });
+
+            modelBuilder.Entity("ticketing_platform.Models.VenueSection", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<int>("Capacity")
+                        .HasColumnType("integer")
+                        .HasColumnName("capacity");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("name");
+
+                    b.Property<string>("Type")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasColumnName("type");
+
+                    b.Property<Guid>("VenueId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("venue_id");
+
+                    b.HasKey("Id")
+                        .HasName("pk_venue_sections");
+
+                    b.HasIndex("VenueId", "Name")
+                        .IsUnique()
+                        .HasDatabaseName("ix_venue_sections_venue_id_name");
+
+                    b.ToTable("venue_sections", (string)null);
+                });
+
             modelBuilder.Entity("user_roles", b =>
                 {
                     b.Property<Guid>("user_id")
@@ -209,6 +350,18 @@ namespace ticketing_platform.Data.Migrations
                     b.ToTable("user_roles", (string)null);
                 });
 
+            modelBuilder.Entity("ticketing_platform.Models.Seat", b =>
+                {
+                    b.HasOne("ticketing_platform.Models.VenueSection", "Section")
+                        .WithMany("Seats")
+                        .HasForeignKey("SectionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_seats_venue_sections_section_id");
+
+                    b.Navigation("Section");
+                });
+
             modelBuilder.Entity("ticketing_platform.Models.UserSession", b =>
                 {
                     b.HasOne("ticketing_platform.Models.User", "User")
@@ -219,6 +372,28 @@ namespace ticketing_platform.Data.Migrations
                         .HasConstraintName("fk_user_sessions_users_user_id");
 
                     b.Navigation("User");
+                });
+
+            modelBuilder.Entity("ticketing_platform.Models.Venue", b =>
+                {
+                    b.HasOne("ticketing_platform.Models.User", null)
+                        .WithMany()
+                        .HasForeignKey("CreatedById")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_venues_users_created_by_id");
+                });
+
+            modelBuilder.Entity("ticketing_platform.Models.VenueSection", b =>
+                {
+                    b.HasOne("ticketing_platform.Models.Venue", "Venue")
+                        .WithMany("Sections")
+                        .HasForeignKey("VenueId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_venue_sections_venues_venue_id");
+
+                    b.Navigation("Venue");
                 });
 
             modelBuilder.Entity("user_roles", b =>
@@ -236,6 +411,16 @@ namespace ticketing_platform.Data.Migrations
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired()
                         .HasConstraintName("fk_user_roles_users_user_id");
+                });
+
+            modelBuilder.Entity("ticketing_platform.Models.Venue", b =>
+                {
+                    b.Navigation("Sections");
+                });
+
+            modelBuilder.Entity("ticketing_platform.Models.VenueSection", b =>
+                {
+                    b.Navigation("Seats");
                 });
 #pragma warning restore 612, 618
         }

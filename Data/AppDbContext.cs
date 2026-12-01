@@ -16,6 +16,12 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
 
     public DbSet<UserSession> UserSessions => Set<UserSession>();
 
+    public DbSet<Venue> Venues => Set<Venue>();
+
+    public DbSet<VenueSection> VenueSections => Set<VenueSection>();
+
+    public DbSet<Seat> Seats => Set<Seat>();
+
     public DbSet<DataProtectionKey> DataProtectionKeys => Set<DataProtectionKey>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -65,6 +71,59 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
 
             // Matches the filter on User: sessions of a deleted user are never returned.
             session.HasQueryFilter(s => !s.User.IsDeleted);
+        });
+
+        modelBuilder.Entity<Venue>(venue =>
+        {
+            venue.HasKey(v => v.Id);
+            venue.Property(v => v.Name).HasMaxLength(200);
+            venue.Property(v => v.Address).HasMaxLength(300);
+            venue.Property(v => v.City).HasMaxLength(100);
+            venue.Property(v => v.State).HasMaxLength(100);
+            venue.Property(v => v.Country).HasMaxLength(100);
+
+            venue.HasIndex(v => v.City);
+            venue.HasIndex(v => v.CreatedById);
+
+            venue.HasQueryFilter(v => !v.IsDeleted);
+
+            // Users are soft deleted, so the row the venue points to never disappears.
+            venue.HasOne<User>()
+                .WithMany()
+                .HasForeignKey(v => v.CreatedById)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            venue.HasMany(v => v.Sections)
+                .WithOne(s => s.Venue)
+                .HasForeignKey(s => s.VenueId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<VenueSection>(section =>
+        {
+            section.HasKey(s => s.Id);
+            section.Property(s => s.Name).HasMaxLength(100);
+            section.Property(s => s.Type).HasConversion<string>().HasMaxLength(30);
+
+            section.HasIndex(s => new { s.VenueId, s.Name }).IsUnique();
+
+            // Matches the filter on Venue: sections of a deleted venue are never returned.
+            section.HasQueryFilter(s => !s.Venue.IsDeleted);
+
+            section.HasMany(s => s.Seats)
+                .WithOne(seat => seat.Section)
+                .HasForeignKey(seat => seat.SectionId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<Seat>(seat =>
+        {
+            seat.HasKey(s => s.Id);
+            seat.Property(s => s.RowLabel).HasMaxLength(10);
+
+            seat.HasIndex(s => new { s.SectionId, s.RowLabel, s.Number }).IsUnique();
+
+            seat.HasQueryFilter(s => !s.Section.Venue.IsDeleted);
         });
     }
 

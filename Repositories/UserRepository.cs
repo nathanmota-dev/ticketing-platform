@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using ticketing_platform.Common;
 using ticketing_platform.Data;
 using ticketing_platform.Models;
 
@@ -23,7 +24,7 @@ public sealed class UserRepository(AppDbContext dbContext) : IUserRepository
 
         if (!string.IsNullOrWhiteSpace(search))
         {
-            var pattern = $"%{EscapeLikePattern(search.Trim())}%";
+            var pattern = LikePattern.Contains(search);
             query = query.Where(u => EF.Functions.ILike(u.Name, pattern) || EF.Functions.ILike(u.Email, pattern));
         }
 
@@ -54,8 +55,4 @@ public sealed class UserRepository(AppDbContext dbContext) : IUserRepository
 
     public Task SaveChangesAsync(CancellationToken cancellationToken = default) =>
         dbContext.SaveChangesAsync(cancellationToken);
-
-    /// <summary>Makes <c>%</c>, <c>_</c> and <c>\</c> in the search term match literally.</summary>
-    private static string EscapeLikePattern(string value) =>
-        value.Replace(@"\", @"\\").Replace("%", @"\%").Replace("_", @"\_");
 }

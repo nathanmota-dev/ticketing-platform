@@ -7,7 +7,7 @@ As roles ficam em `Models/Role.cs` (`Role.Defined` e `Role.Names`). A migration 
 | Id | Role | Para quem é |
 |---|---|---|
 | 1 | `admin` | Quem gerencia a plataforma inteira |
-| 2 | `organizer` | Quem cria e gerencia eventos |
+| 2 | `organizer` | Quem cria e gerencia eventos e locais |
 | 3 | `customer` | Quem busca eventos e compra ingresso |
 
 - Um user pode ter mais de uma role (ex.: `["customer", "organizer"]`).
@@ -18,8 +18,9 @@ As roles ficam em `Models/Role.cs` (`Role.Defined` e `Role.Names`). A migration 
 
 O `Program.cs` registra uma **fallback policy** que exige user logado. Toda rota sem atributo de autorização precisa de login. Assim, um controller novo já nasce fechado.
 
-- Rota pública precisa de `[AllowAnonymous]`. Hoje só três rotas têm esse atributo: `GET /api/health`, `POST /api/auth/register` e `POST /api/auth/login`.
+- Rota pública precisa de `[AllowAnonymous]`. Hoje só cinco rotas têm esse atributo: `GET /api/health`, `POST /api/auth/register`, `POST /api/auth/login`, `GET /api/venues` e `GET /api/venues/{id}`.
 - Rota de admin usa `[Authorize(Policy = AuthorizationPolicies.AdminOnly)]` (`Services/Security/AuthorizationPolicies.cs`).
+- Rota de admin ou organizer usa `[Authorize(Policy = AuthorizationPolicies.AdminOrOrganizer)]`. Quando a rota mexe num recurso que tem dono, o service ainda confere se o organizer é o dono (`CurrentUser.CanManage`). Se não for, devolve `403 Forbidden`. O admin passa sempre.
 - Sem sessão válida, a API devolve `401 Unauthorized`. Logado sem a role certa, devolve `403 Forbidden`. As duas respostas usam o `ErrorResponse` padrão (`SessionCookieEvents`).
 - Uma rota que não existe também devolve 401 para quem não está logado, porque a fallback policy vale para qualquer request.
 - O teste `AuthorizationAttributesTests` quebra se alguém abrir uma rota nova sem querer.
@@ -32,6 +33,9 @@ O `Program.cs` registra uma **fallback policy** que exige user logado. Toda rota
 | `POST /api/auth/register`, `POST /api/auth/login` | qualquer um |
 | `POST /api/auth/logout`, `GET /api/auth/me`, `PUT /api/auth/me` | user logado |
 | `GET/POST /api/users`, `GET/PUT/DELETE /api/users/{id}`, `PUT /api/users/{id}/roles` | só `admin` |
+| `GET /api/venues`, `GET /api/venues/{id}` | qualquer um |
+| `POST /api/venues` | `admin` ou `organizer` |
+| `PUT/DELETE /api/venues/{id}`, `POST /api/venues/{id}/sections`, `PUT/DELETE /api/venues/{id}/sections/{sectionId}` | `admin`, ou o `organizer` que cadastrou o local |
 
 ## Quem pode dar cada role
 

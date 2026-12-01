@@ -25,7 +25,7 @@ Controller  ->  Service  ->  Repository  ->  AppDbContext (EF Core, PostgreSQL)
 | `DTOs/` | Request/response classes, one file per feature (`UserDtos.cs`, `AuthDtos.cs`). Also `ErrorResponse`, `PagedResponse<T>`. |
 | `Common/` | `ErrorCode`, `ErrorCatalog`, `ServiceResult`, `GlobalExceptionHandler`, small helpers (`EmailNormalizer`). |
 | `Data/` | `AppDbContext`, settings, `Migrations/`. |
-| `Docs/` | Design notes in Portuguese (`autenticacao.md`, `roles-e-autorizacao.md`). |
+| `Docs/` | Design notes in Portuguese (`autenticacao.md`, `roles-e-autorizacao.md`, `eventos-e-reservas.md`). |
 | `tests/TicketingPlatform.Tests/` | xUnit + Moq, mirrors the folders above. |
 
 Namespaces follow folders under the root `ticketing_platform` (e.g. `ticketing_platform.Services.Security`).
@@ -70,6 +70,7 @@ Rules:
 - Auth: a fallback policy in `Program.cs` makes **every route require login by default**.
   - Public routes need `[AllowAnonymous]`, and `AuthorizationAttributesTests` lists the allowed ones: update it when you open a route on purpose.
   - Admin-only routes use `[Authorize(Policy = AuthorizationPolicies.AdminOnly)]` (on the controller when all its routes are admin-only).
+  - Routes for admins and organizers use `AuthorizationPolicies.AdminOrOrganizer`. Ownership ("an organizer only changes what they created") can't be an attribute: the controller builds the caller with `SessionClaims.GetCurrentUser(User)` (answer `Error(ErrorCode.Unauthorized)` when it's null), passes it to the service, and the service checks `caller.CanManage(ownerId)` and returns `ErrorCode.Forbidden` (403, not 404: the resource is public). See `VenuesController` / `VenueService`.
   - Keep `[Authorize]` on logged-in routes anyway, to make them explicit.
   - Read the caller with `SessionClaims.GetUserId(User)` / `GetSessionId(User)`.
 - The controller is the only layer that touches `HttpContext` (sign-in/out, IP, headers).
@@ -106,12 +107,13 @@ by the `InvalidModelStateResponseFactory` in `Program.cs` (camelCase field names
 | 400 | Validation or bad references | `InvalidParameters`, `InvalidRoles`, `InvalidCurrentPassword` |
 | 401 | No valid session, wrong credentials | `Unauthorized`, `InvalidCredentials` |
 | 403 | Logged in but not allowed | `Forbidden` |
-| 404 | Resource missing (soft-deleted counts as missing) | `UserNotFound` |
-| 409 | Conflicts with existing data | `EmailAlreadyInUse`, `Conflict`, `LastAdmin` |
+| 403 | Not the owner of the resource (checked in the service) | `Forbidden` |
+| 404 | Resource missing (soft-deleted counts as missing) | `UserNotFound`, `VenueNotFound`, `VenueSectionNotFound` |
+| 409 | Conflicts with existing data | `EmailAlreadyInUse`, `Conflict`, `LastAdmin`, `SectionNameInUse`, `LastVenueSection` |
 | 500 | Unexpected exception | `InternalError` |
 
 Adding an error:
-1. Add it to `Common/ErrorCode.cs` with a `<summary>`, in the right range: `1xxx` generic, `2xxx` users, `3xxx` auth. Start a new thousand for a new domain (e.g. `4xxx` events).
+1. Add it to `Common/ErrorCode.cs` with a `<summary>`, in the right range: `1xxx` generic, `2xxx` users, `3xxx` auth, `4xxx` venues. Start a new thousand for a new domain (e.g. `5xxx` events).
 2. Map it in `Common/ErrorCatalog.cs` to a status and a short English message. The catalog is the only place that knows the HTTP status.
 3. `ErrorCatalogTests` checks every code has an entry.
 
@@ -148,7 +150,8 @@ public sealed class EventService(IEventRepository eventRepository, ILogger<Event
 - Reads return entities or null; list reads use `AsNoTracking()`, stable ordering (`OrderBy(...).ThenBy(u => u.Id)`) and return `(Items, Total)` for pagination.
 - `Include` the navigations the DTO needs (e.g. `Include(u => u.Roles)`).
 - Writes (`Add`, field changes, `MarkUpdated`) are only persisted by `SaveChangesAsync`. Several repositories share the scoped DbContext, so one `SaveChangesAsync` commits all of them together.
-- Text search uses `EF.Functions.ILike` with `EscapeLikePattern`.
+- Text search uses `EF.Functions.ILike` with `LikePattern.Contains(term)` (partial) or `LikePattern.Escape(term)` (exact, case-insensitive) from `Common/LikePattern.cs`.
+- EF can't translate an `OrderBy` over a projection into a record/class constructor: project to an anonymous type, order, `ToListAsync`, then map (see `VenueRepository.GetRowSummariesAsync`).
 
 ## Models and database
 
@@ -157,6 +160,7 @@ public sealed class EventService(IEventRepository eventRepository, ILogger<Event
 - Soft delete: `HasQueryFilter(e => !e.IsDeleted)` and set `IsDeleted = true` instead of removing. Unique indexes on soft-deleted tables use `.HasFilter("is_deleted = false")`. Children of a filtered entity get a matching filter (see `UserSession`).
 - Configure each entity in `AppDbContext.OnModelCreating` (keys, max lengths, indexes, relationships). Tables and columns are snake_case automatically (`UseSnakeCaseNamingConvention`).
 - Strings have explicit max lengths that match the DTO validation.
+- Enums are stored as strings (`HasConversion<string>()`) and exposed in JSON as snake_case strings: put `[JsonConverter(typeof(JsonStringEnumConverter<T>))]` on the enum and `[JsonStringEnumMemberName("snake_case")]` on each member (see `VenueSectionType`).
 - Migrations: `dotnet tool restore`, then `dotnet ef migrations add <PascalCaseName> --output-dir Data/Migrations`, review the `Up` method, `dotnet ef database update`.
 
 ## DTOs
@@ -185,6 +189,7 @@ public sealed class EventResponse
 ```
 
 - `sealed class`, `init` properties. Names: `CreateXRequest`, `UpdateXRequest`, `XQuery` (query string), `XResponse`.
+- Rules that span fields (e.g. "required when type is X") go in `IValidatableObject.Validate` on the request, yielding `ValidationResult`s with the member name, so they come back as `InvalidParameters` like any other field error (see `VenueSectionRequest`).
 - Requests: DataAnnotations for validation (`[Required]`, `[StringLength]`, `[EmailAddress]`, `[Range]`, `[MinLength]`), default `string.Empty` / `[]`, and an `<example>` tag on each property for Swagger. Use `<summary>` to explain non-obvious rules ("Between 8 and 72 characters (72 is the BCrypt limit).").
 - Responses: `required` properties and a static `From(entity)` mapper. Never expose secrets (`PasswordHash`). Collections are sorted for stable output.
 - Pagination: `XQuery` with `Page` (`[Range(1, int.MaxValue)]`, default 1) and `PageSize` (`[Range(1, 100)]`, default 20), answered with `PagedResponse<T>`.
