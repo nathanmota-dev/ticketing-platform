@@ -10,13 +10,14 @@ Ticketing platform for events, in the style of Ticketmaster: search events, view
 - PostgreSQL via Entity Framework Core (Npgsql, snake_case naming)
 - Cookie authentication with sessions in PostgreSQL; BCrypt for passwords
 - xUnit + Moq for tests; Testcontainers (PostgreSQL) for the concurrency tests, skipped without Docker
-- Docker Compose for local PostgreSQL
+- Docker Compose for local PostgreSQL and observability
+- OpenTelemetry SDK (traces, metrics, logs) sending OTLP to the `grafana/otel-lgtm` container (Collector + Tempo + Loki + Prometheus + Grafana); see `Docs/observabilidade.md`
 - Planned: Redis, RabbitMQ, Elasticsearch, Stripe
 
 ## Commands
 
 ```bash
-docker compose up -d                 # PostgreSQL
+docker compose up -d                 # PostgreSQL + otel-lgtm (Grafana at http://localhost:3001, OTLP at localhost:4317)
 dotnet tool restore                  # dotnet-ef
 dotnet ef database update            # apply migrations
 dotnet run --launch-profile http     # API + Swagger at http://localhost:5158/swagger
