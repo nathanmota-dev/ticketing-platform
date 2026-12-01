@@ -2,7 +2,7 @@
   "info": {
     "name": "Ticketing Platform - Users",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
-    "description": "Operações principais de auth, do CRUD de users, do CRUD de locais (venues), do CRUD de eventos, da geração de ingressos e da compra (bookings). Rode a collection inteira no Collection Runner, na ordem: o Postman guarda o cookie `ticketing.session` do último login e manda nos requests seguintes.\n\nA pasta `2. Users (admin)` loga com `adminEmail`/`adminPassword`; esse admin precisa existir no banco (local: `admin@admin.com` / `admin`).\n\nA pasta `3. Venues (organizer)` usa o admin só para criar um organizer; depois loga como esse organizer, que cadastra e edita o próprio local.\n\nA pasta `4. Events (organizer)` reusa o organizer da pasta 3: cadastra um local, cria um evento (draft), gera os ingressos, publica, lista, cancela e apaga um rascunho. Rode a pasta 3 antes.\n\nA pasta `5. Tickets (organizer)` também reusa o organizer da pasta 3: cadastra um local com pista e cadeiras, cria um evento, gera o 1º e o 2º lote, publica e consulta a disponibilidade e o mapa de assentos.\n\nA pasta `6. Bookings (customer)` reusa o customer da pasta 1 e o evento publicado da pasta 5: escolhe um assento no mapa, reserva o assento e 2 lugares de pista, confirma com o pagamento fake, reserva e cancela outra, e lista as compras. Rode as pastas 1 e 5 antes.\n\nTroque `baseUrl` nas variáveis da collection se a API não estiver em http://localhost:5158."
+    "description": "Operações principais de auth, do CRUD de users, do CRUD de locais (venues), do CRUD de eventos, da geração de ingressos e da compra (bookings). Rode a collection inteira no Collection Runner, na ordem: o Postman guarda o cookie `ticketing.session` do último login e manda nos requests seguintes.\n\nA pasta `2. Users (admin)` loga com `adminEmail`/`adminPassword`; esse admin precisa existir no banco (local: `admin@admin.com` / `admin`).\n\nA pasta `3. Venues (organizer)` usa o admin só para criar um organizer; depois loga como esse organizer, que cadastra e edita o próprio local.\n\nA pasta `4. Events (organizer)` reusa o organizer da pasta 3: cadastra um local, cria um evento (draft), gera os ingressos, publica, lista, cancela e apaga um rascunho. Rode a pasta 3 antes.\n\nA pasta `5. Tickets (organizer)` também reusa o organizer da pasta 3: cadastra um local com pista e cadeiras, cria um evento, gera o 1º e o 2º lote, publica e consulta a disponibilidade e o mapa de assentos.\n\nA pasta `6. Bookings (customer)` loga com `customerEmail` (padrão `customer@customer.com` / `s3nha-forte`, que precisa existir no banco; a pasta 1 troca pelo customer que ela cadastra) e usa o evento publicado da pasta 5: escolhe um assento no mapa, reserva o assento e 2 lugares de pista, tenta reservar o mesmo assento de novo (barrado pelo lock no Redis, `409`), confirma com o pagamento fake, reserva e cancela outra, e lista as compras. Rode a pasta 5 antes.\n\nTroque `baseUrl` nas variáveis da collection se a API não estiver em http://localhost:5158."
   },
   "item": [
     {
@@ -2268,7 +2268,56 @@
           }
         },
         {
-          "name": "52. Confirmar (pagamento fake)",
+          "name": "52. Reservar o mesmo assento de novo (barrado no Redis)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// O assento já está preso no Redis (ticket-lock:<seatTicketId>) pela reserva anterior:",
+                  "// o lock barra este pedido antes de chegar ao PostgreSQL.",
+                  "pm.test(\"Status 409\", () => pm.response.to.have.status(409));",
+                  "pm.test(\"TicketsUnavailable\", () => pm.expect(pm.response.json().code).to.eql(\"TicketsUnavailable\"));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/bookings",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "bookings"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"eventId\": \"{{eventId}}\",\n  \"ticketIds\": [\n    \"{{seatTicketId}}\"\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "53. Confirmar (pagamento fake)",
           "event": [
             {
               "listen": "test",
@@ -2316,7 +2365,7 @@
           }
         },
         {
-          "name": "53. Reservar pista para cancelar",
+          "name": "54. Reservar pista para cancelar",
           "event": [
             {
               "listen": "test",
@@ -2363,7 +2412,7 @@
           }
         },
         {
-          "name": "54. Cancelar reserva",
+          "name": "55. Cancelar reserva",
           "event": [
             {
               "listen": "test",
@@ -2398,7 +2447,7 @@
           }
         },
         {
-          "name": "55. Buscar booking por id",
+          "name": "56. Buscar booking por id",
           "event": [
             {
               "listen": "test",
@@ -2432,7 +2481,7 @@
           }
         },
         {
-          "name": "56. Minhas compras",
+          "name": "57. Minhas compras",
           "event": [
             {
               "listen": "test",
@@ -2466,7 +2515,7 @@
           }
         },
         {
-          "name": "57. Logout do customer",
+          "name": "58. Logout do customer",
           "event": [
             {
               "listen": "test",
@@ -2517,7 +2566,7 @@
     },
     {
       "key": "customerEmail",
-      "value": ""
+      "value": "customer@customer.com"
     },
     {
       "key": "userEmail",
