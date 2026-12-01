@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using ticketing_platform.DTOs;
+using ticketing_platform.Models;
 
 namespace ticketing_platform.Services.Security;
 
@@ -32,6 +33,12 @@ public static class SessionClaims
     /// <summary>The session id, or null when the claim is missing or malformed.</summary>
     public static Guid? GetSessionId(ClaimsPrincipal? principal) =>
         ParseGuid(principal?.FindFirstValue(ClaimTypes.Sid));
+
+    /// <summary>The logged-in user and whether they're an admin, or null when the user id claim is missing.</summary>
+    public static CurrentUser? GetCurrentUser(ClaimsPrincipal? principal) =>
+        GetUserId(principal) is { } userId
+            ? new CurrentUser(userId, principal!.IsInRole(Role.Names.Admin))
+            : null;
 
     private static Guid? ParseGuid(string? value) =>
         Guid.TryParse(value, out var id) ? id : null;

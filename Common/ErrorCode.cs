@@ -36,6 +36,18 @@ public enum ErrorCode
     /// <summary>A new password was sent without the current one, or the current one is wrong.</summary>
     InvalidCurrentPassword = 3001,
 
+    /// <summary>No venue exists with the given id.</summary>
+    VenueNotFound = 4000,
+
+    /// <summary>The venue has no section with the given id.</summary>
+    VenueSectionNotFound = 4001,
+
+    /// <summary>Another section of the same venue already uses the name (ignoring case).</summary>
+    SectionNameInUse = 4002,
+
+    /// <summary>The section is the only one of the venue, and a venue needs at least one.</summary>
+    LastVenueSection = 4003,
+
     /// <summary>An unexpected error happened on the server.</summary>
     InternalError = 9000
 }

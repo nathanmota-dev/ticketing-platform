@@ -19,6 +19,10 @@ public static class ErrorCatalog
         [ErrorCode.LastAdmin] = new(StatusCodes.Status409Conflict, "The platform needs at least one admin."),
         [ErrorCode.InvalidCredentials] = new(StatusCodes.Status401Unauthorized, "Email or password is incorrect."),
         [ErrorCode.InvalidCurrentPassword] = new(StatusCodes.Status400BadRequest, "Current password is missing or incorrect."),
+        [ErrorCode.VenueNotFound] = new(StatusCodes.Status404NotFound, "Venue not found."),
+        [ErrorCode.VenueSectionNotFound] = new(StatusCodes.Status404NotFound, "Venue section not found."),
+        [ErrorCode.SectionNameInUse] = new(StatusCodes.Status409Conflict, "Another section of this venue already uses this name."),
+        [ErrorCode.LastVenueSection] = new(StatusCodes.Status409Conflict, "A venue needs at least one section."),
         [ErrorCode.InternalError] = new(StatusCodes.Status500InternalServerError, "An unexpected error occurred."),
     };
 
