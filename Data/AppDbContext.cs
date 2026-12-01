@@ -24,6 +24,10 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
 
     public DbSet<Event> Events => Set<Event>();
 
+    public DbSet<TicketBatch> TicketBatches => Set<TicketBatch>();
+
+    public DbSet<Ticket> Tickets => Set<Ticket>();
+
     public DbSet<DataProtectionKey> DataProtectionKeys => Set<DataProtectionKey>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -155,6 +159,66 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             ev.HasOne(e => e.Venue)
                 .WithMany()
                 .HasForeignKey(e => e.VenueId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<TicketBatch>(batch =>
+        {
+            batch.HasKey(b => b.Id);
+            batch.Property(b => b.Price).HasPrecision(10, 2);
+
+            // Numbers are sequential per section of an event. Two generations of the same section at the
+            // same time pick the same number, so one of them fails here instead of creating extra tickets.
+            batch.HasIndex(b => new { b.EventId, b.SectionId, b.Number }).IsUnique();
+
+            batch.HasQueryFilter(b => !b.Event.IsDeleted && !b.Event.Venue.IsDeleted);
+
+            batch.HasOne(b => b.Event)
+                .WithMany()
+                .HasForeignKey(b => b.EventId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            // Restrict: a section (or seat) with tickets can't be removed. The services check it first.
+            batch.HasOne<VenueSection>()
+                .WithMany()
+                .HasForeignKey(b => b.SectionId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<Ticket>(ticket =>
+        {
+            ticket.HasKey(t => t.Id);
+            ticket.Property(t => t.Price).HasPrecision(10, 2);
+            ticket.Property(t => t.Status).HasConversion<string>().HasMaxLength(20);
+            ticket.Property(t => t.Version).IsRowVersion();
+
+            // A seat is sold once per event.
+            ticket.HasIndex(t => new { t.EventId, t.SeatId }).IsUnique().HasFilter("seat_id IS NOT NULL");
+            ticket.HasIndex(t => new { t.EventId, t.SectionId, t.Status });
+            ticket.HasIndex(t => t.BatchId);
+            ticket.HasIndex(t => t.SectionId);
+            ticket.HasIndex(t => t.SeatId);
+
+            ticket.HasQueryFilter(t => !t.Event.IsDeleted && !t.Event.Venue.IsDeleted);
+
+            ticket.HasOne(t => t.Event)
+                .WithMany()
+                .HasForeignKey(t => t.EventId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            ticket.HasOne<VenueSection>()
+                .WithMany()
+                .HasForeignKey(t => t.SectionId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            ticket.HasOne<Seat>()
+                .WithMany()
+                .HasForeignKey(t => t.SeatId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            ticket.HasOne<TicketBatch>()
+                .WithMany()
+                .HasForeignKey(t => t.BatchId)
                 .OnDelete(DeleteBehavior.Restrict);
         });
     }

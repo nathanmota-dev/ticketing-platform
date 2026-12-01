@@ -44,14 +44,16 @@ public interface IVenueService
     /// <summary>
     /// Replaces a section's name, type and capacity or rows. The section keeps its id; its seats are recreated.
     /// Fails with <see cref="ErrorCode.VenueNotFound"/>, <see cref="ErrorCode.Forbidden"/>,
-    /// <see cref="ErrorCode.VenueSectionNotFound"/> or <see cref="ErrorCode.SectionNameInUse"/>.
+    /// <see cref="ErrorCode.VenueSectionNotFound"/>, <see cref="ErrorCode.SectionNameInUse"/> or
+    /// <see cref="ErrorCode.SectionHasTickets"/>.
     /// </summary>
     Task<ServiceResult<VenueSectionResponse>> UpdateSectionAsync(
         Guid venueId, Guid sectionId, CurrentUser caller, VenueSectionRequest request, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Deletes a section and its seats. Fails with <see cref="ErrorCode.VenueNotFound"/>, <see cref="ErrorCode.Forbidden"/>,
-    /// <see cref="ErrorCode.VenueSectionNotFound"/> or <see cref="ErrorCode.LastVenueSection"/>.
+    /// <see cref="ErrorCode.VenueSectionNotFound"/>, <see cref="ErrorCode.LastVenueSection"/> or
+    /// <see cref="ErrorCode.SectionHasTickets"/>.
     /// </summary>
     Task<ServiceResult> DeleteSectionAsync(
         Guid venueId, Guid sectionId, CurrentUser caller, CancellationToken cancellationToken = default);

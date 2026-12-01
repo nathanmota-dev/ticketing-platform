@@ -20,6 +20,7 @@ public class VenueServiceTests
 
     private readonly Mock<IVenueRepository> _venues = new();
     private readonly Mock<IEventRepository> _events = new();
+    private readonly Mock<ITicketRepository> _tickets = new();
     private readonly VenueService _service;
 
     public VenueServiceTests()
@@ -31,7 +32,7 @@ public class VenueServiceTests
         var time = new Mock<TimeProvider>();
         time.Setup(t => t.GetUtcNow()).Returns(Now);
 
-        _service = new VenueService(_venues.Object, _events.Object, time.Object, NullLogger<VenueService>.Instance);
+        _service = new VenueService(_venues.Object, _events.Object, _tickets.Object, time.Object, NullLogger<VenueService>.Instance);
     }
 
     private static VenueSection GeneralAdmission(string name = "Pista", int capacity = 1000) => new()
@@ -65,6 +66,9 @@ public class VenueServiceTests
 
     private void GivenVenue(Venue venue) =>
         _venues.Setup(v => v.GetByIdAsync(venue.Id, It.IsAny<CancellationToken>())).ReturnsAsync(venue);
+
+    private void GivenSectionTickets(VenueSection section) =>
+        _tickets.Setup(t => t.SectionHasTicketsAsync(section.Id, It.IsAny<CancellationToken>())).ReturnsAsync(true);
 
     private static VenueSectionRequest SeatedRequest(string name, params (string Label, int Seats)[] rows) => new()
     {
@@ -370,7 +374,38 @@ public class VenueServiceTests
         _venues.Verify(v => v.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
     }
 
+    [Fact]
+    public async Task UpdateSection_FailsWithSectionHasTickets_AndDoesNotSave_WhenTheSectionHasTickets()
+    {
+        var section = GeneralAdmission("Pista");
+        var venue = ExistingVenue(section);
+        GivenVenue(venue);
+        GivenSectionTickets(section);
+
+        var result = await _service.UpdateSectionAsync(venue.Id, section.Id, Owner, GeneralAdmissionRequest("Pista", 10));
+
+        Assert.Equal(ErrorCode.SectionHasTickets, result.Error);
+        Assert.Equal(1000, section.Capacity);
+        _venues.Verify(v => v.RemoveSeatsAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+        _venues.Verify(v => v.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
     // ---- DeleteSection ----
+
+    [Fact]
+    public async Task DeleteSection_FailsWithSectionHasTickets_AndDoesNotSave_WhenTheSectionHasTickets()
+    {
+        var section = GeneralAdmission("Camarote");
+        var venue = ExistingVenue(GeneralAdmission("Pista"), section);
+        GivenVenue(venue);
+        GivenSectionTickets(section);
+
+        var result = await _service.DeleteSectionAsync(venue.Id, section.Id, Owner);
+
+        Assert.Equal(ErrorCode.SectionHasTickets, result.Error);
+        _venues.Verify(v => v.RemoveSection(It.IsAny<VenueSection>()), Times.Never);
+        _venues.Verify(v => v.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
 
     [Fact]
     public async Task DeleteSection_RemovesTheSection()

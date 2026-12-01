@@ -28,6 +28,12 @@ public static class ErrorCatalog
         [ErrorCode.InvalidEventStatus] = new(StatusCodes.Status409Conflict, "The event's status doesn't allow this action."),
         [ErrorCode.EventAlreadyStarted] = new(StatusCodes.Status409Conflict, "The event has already started."),
         [ErrorCode.InvalidVenue] = new(StatusCodes.Status400BadRequest, "The venue doesn't exist."),
+        [ErrorCode.EventHasNoTickets] = new(StatusCodes.Status409Conflict, "The event has no tickets."),
+        [ErrorCode.InvalidSection] = new(StatusCodes.Status400BadRequest, "The section isn't part of the event's venue."),
+        [ErrorCode.InvalidTicketBatch] = new(StatusCodes.Status400BadRequest, "The batch doesn't match the section's type or rows."),
+        [ErrorCode.SectionCapacityExceeded] = new(StatusCodes.Status409Conflict, "The section doesn't have that many places left."),
+        [ErrorCode.EventHasTickets] = new(StatusCodes.Status409Conflict, "The event already has tickets."),
+        [ErrorCode.SectionHasTickets] = new(StatusCodes.Status409Conflict, "The section has tickets."),
         [ErrorCode.InternalError] = new(StatusCodes.Status500InternalServerError, "An unexpected error occurred."),
     };
 

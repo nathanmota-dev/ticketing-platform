@@ -9,6 +9,7 @@ namespace ticketing_platform.Services;
 public sealed class EventService(
     IEventRepository eventRepository,
     IVenueRepository venueRepository,
+    ITicketRepository ticketRepository,
     TimeProvider timeProvider,
     ILogger<EventService> logger) : IEventService
 {
@@ -93,9 +94,14 @@ public sealed class EventService(
             return ServiceResult<EventResponse>.Failure(ErrorCode.InvalidEventStatus);
         }
 
-        // TODO(tickets): refuse a venue change once the event has tickets.
         if (request.VenueId!.Value != ev.VenueId)
         {
+            // The tickets point to sections and seats of the current venue.
+            if (await ticketRepository.EventHasTicketsAsync(ev.Id, cancellationToken))
+            {
+                return ServiceResult<EventResponse>.Failure(ErrorCode.EventHasTickets);
+            }
+
             var venue = await venueRepository.GetByIdAsync(request.VenueId.Value, cancellationToken);
             if (venue is null)
             {
@@ -132,6 +138,10 @@ public sealed class EventService(
             return ServiceResult.Failure(ErrorCode.InvalidEventStatus);
         }
 
+        // A draft never sold anything, so its tickets go away for good. Otherwise they would keep pointing to the
+        // venue's sections and stop them from being edited.
+        await ticketRepository.DeleteForEventAsync(ev.Id, cancellationToken);
+
         ev.IsDeleted = true;
         await eventRepository.SaveChangesAsync(cancellationToken);
 
@@ -157,6 +167,11 @@ public sealed class EventService(
         if (ev.StartsAt <= Now)
         {
             return ServiceResult<EventResponse>.Failure(ErrorCode.EventAlreadyStarted);
+        }
+
+        if (!await ticketRepository.EventHasTicketsAsync(ev.Id, cancellationToken))
+        {
+            return ServiceResult<EventResponse>.Failure(ErrorCode.EventHasNoTickets);
         }
 
         ev.Status = EventStatus.Published;

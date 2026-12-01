@@ -29,23 +29,24 @@ public interface IEventService
         CurrentUser caller, CreateEventRequest request, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Replaces the event data. Not allowed once it's cancelled.
+    /// Replaces the event data. Not allowed once it's cancelled, and the venue can't change once it has tickets.
     /// Fails with <see cref="ErrorCode.EventNotFound"/>, <see cref="ErrorCode.Forbidden"/>,
-    /// <see cref="ErrorCode.InvalidEventStatus"/> or <see cref="ErrorCode.InvalidVenue"/>.
+    /// <see cref="ErrorCode.InvalidEventStatus"/>, <see cref="ErrorCode.EventHasTickets"/> or <see cref="ErrorCode.InvalidVenue"/>.
     /// </summary>
     Task<ServiceResult<EventResponse>> UpdateAsync(
         Guid id, CurrentUser caller, UpdateEventRequest request, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Soft deletes a draft event. A published event is cancelled instead.
+    /// Soft deletes a draft event and removes its tickets. A published event is cancelled instead.
     /// Fails with <see cref="ErrorCode.EventNotFound"/>, <see cref="ErrorCode.Forbidden"/> or <see cref="ErrorCode.InvalidEventStatus"/>.
     /// </summary>
     Task<ServiceResult> DeleteAsync(Guid id, CurrentUser caller, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Moves a draft event to published, so it's listed and on sale.
+    /// Moves a draft event to published, so it's listed and on sale. It needs tickets.
     /// Fails with <see cref="ErrorCode.EventNotFound"/>, <see cref="ErrorCode.Forbidden"/>,
-    /// <see cref="ErrorCode.InvalidEventStatus"/> or <see cref="ErrorCode.EventAlreadyStarted"/>.
+    /// <see cref="ErrorCode.InvalidEventStatus"/>, <see cref="ErrorCode.EventAlreadyStarted"/> or
+    /// <see cref="ErrorCode.EventHasNoTickets"/>.
     /// </summary>
     Task<ServiceResult<EventResponse>> PublishAsync(Guid id, CurrentUser caller, CancellationToken cancellationToken = default);
 

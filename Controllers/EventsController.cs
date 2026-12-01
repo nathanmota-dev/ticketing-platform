@@ -117,7 +117,7 @@ public sealed class EventsController(IEventService eventService) : ApiController
     /// <response code="401">Not logged in (<c>Unauthorized</c>).</response>
     /// <response code="403">Not an admin, or an organizer who didn't create the event (<c>Forbidden</c>).</response>
     /// <response code="404">No event with this id (<c>EventNotFound</c>).</response>
-    /// <response code="409">The event is cancelled (<c>InvalidEventStatus</c>).</response>
+    /// <response code="409">The event is cancelled (<c>InvalidEventStatus</c>), or the venue changed and the event already has tickets (<c>EventHasTickets</c>).</response>
     [HttpPut("{id:guid}")]
     [Authorize(Policy = AuthorizationPolicies.AdminOrOrganizer)]
     [ProducesResponseType<EventResponse>(StatusCodes.Status200OK)]
@@ -139,7 +139,7 @@ public sealed class EventsController(IEventService eventService) : ApiController
     }
 
     /// <summary>
-    /// Deletes a draft event. The row is kept (soft delete). A published event is cancelled instead.
+    /// Deletes a draft event. The row is kept (soft delete) and its tickets are removed. A published event is cancelled instead.
     /// </summary>
     /// <param name="id">Event id.</param>
     /// <param name="cancellationToken"></param>
@@ -175,7 +175,7 @@ public sealed class EventsController(IEventService eventService) : ApiController
     /// <response code="401">Not logged in (<c>Unauthorized</c>).</response>
     /// <response code="403">Not an admin, or an organizer who didn't create the event (<c>Forbidden</c>).</response>
     /// <response code="404">No event with this id (<c>EventNotFound</c>).</response>
-    /// <response code="409">The event isn't a draft (<c>InvalidEventStatus</c>) or has already started (<c>EventAlreadyStarted</c>).</response>
+    /// <response code="409">The event isn't a draft (<c>InvalidEventStatus</c>), has already started (<c>EventAlreadyStarted</c>) or has no tickets (<c>EventHasNoTickets</c>).</response>
     [HttpPost("{id:guid}/publish")]
     [Authorize(Policy = AuthorizationPolicies.AdminOrOrganizer)]
     [ProducesResponseType<EventResponse>(StatusCodes.Status200OK)]
