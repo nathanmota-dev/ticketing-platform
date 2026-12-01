@@ -11,7 +11,7 @@ public sealed class TicketRepository(AppDbContext dbContext) : ITicketRepository
     private static readonly string AvailableStatus = nameof(TicketStatus.Available);
 
     public async Task<IReadOnlyList<TicketBatchStock>> GetBatchStocksAsync(
-        Guid eventId, Guid? sectionId = null, CancellationToken cancellationToken = default)
+        Guid eventId, DateTime now, Guid? sectionId = null, CancellationToken cancellationToken = default)
     {
         var query = dbContext.TicketBatches.AsNoTracking().Where(b => b.EventId == eventId);
 
@@ -29,7 +29,11 @@ public sealed class TicketRepository(AppDbContext dbContext) : ITicketRepository
                 b.Number,
                 b.Price,
                 b.Quantity,
-                Available = dbContext.Tickets.Count(t => t.BatchId == b.Id && t.Status == TicketStatus.Available)
+                // A reserved ticket whose hold ran out is free: the next reserve takes it back.
+                Available = dbContext.Tickets.Count(t =>
+                    t.BatchId == b.Id
+                    && (t.Status == TicketStatus.Available
+                        || (t.Status == TicketStatus.Reserved && t.ReservedUntil < now)))
             })
             .OrderBy(b => b.SectionId)
             .ThenBy(b => b.Number)
@@ -49,7 +53,7 @@ public sealed class TicketRepository(AppDbContext dbContext) : ITicketRepository
             cancellationToken);
 
     public async Task<IReadOnlyList<SeatTicket>> GetSeatMapAsync(
-        Guid eventId, Guid sectionId, CancellationToken cancellationToken = default)
+        Guid eventId, Guid sectionId, DateTime now, CancellationToken cancellationToken = default)
     {
         var seats = await (
                 from s in dbContext.Seats.AsNoTracking()
@@ -66,7 +70,9 @@ public sealed class TicketRepository(AppDbContext dbContext) : ITicketRepository
                     TicketId = (Guid?)t.Id,
                     BatchId = (Guid?)t.BatchId,
                     Price = (decimal?)t.Price,
-                    Status = (TicketStatus?)t.Status
+                    Status = t.Status == TicketStatus.Reserved && t.ReservedUntil < now
+                        ? TicketStatus.Available
+                        : (TicketStatus?)t.Status
                 })
             .ToListAsync(cancellationToken);
 

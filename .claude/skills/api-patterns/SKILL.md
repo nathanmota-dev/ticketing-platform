@@ -104,21 +104,22 @@ by the `InvalidModelStateResponseFactory` in `Program.cs` (camelCase field names
 | 200 | GET, PUT, login | |
 | 201 | POST that creates, with `Location` (without it when the caller can't read the resource) | |
 | 204 | DELETE, logout | |
-| 400 | Validation or bad references | `InvalidParameters`, `InvalidRoles`, `InvalidCurrentPassword`, `InvalidVenue`, `InvalidSection`, `InvalidTicketBatch` |
+| 400 | Validation or bad references | `InvalidParameters`, `InvalidRoles`, `InvalidCurrentPassword`, `InvalidVenue`, `InvalidSection`, `InvalidTicketBatch`, `InvalidTickets` |
 | 401 | No valid session, wrong credentials | `Unauthorized`, `InvalidCredentials` |
+| 402 | Payment declined | `PaymentDeclined` |
 | 403 | Logged in but not allowed | `Forbidden` |
 | 403 | Not the owner of the resource (checked in the service) | `Forbidden` |
-| 404 | Resource missing (soft-deleted counts as missing; so does a draft event the caller can't see) | `UserNotFound`, `VenueNotFound`, `VenueSectionNotFound`, `EventNotFound` |
-| 409 | Conflicts with existing data or the resource's status | `EmailAlreadyInUse`, `Conflict`, `LastAdmin`, `SectionNameInUse`, `LastVenueSection`, `VenueHasUpcomingEvents`, `InvalidEventStatus`, `EventAlreadyStarted`, `EventHasNoTickets`, `SectionCapacityExceeded`, `EventHasTickets`, `SectionHasTickets` |
+| 404 | Resource missing (soft-deleted counts as missing; so does a draft event the caller can't see) | `UserNotFound`, `VenueNotFound`, `VenueSectionNotFound`, `EventNotFound`, `BookingNotFound` (also for another user's booking: it's private) |
+| 409 | Conflicts with existing data or the resource's status | `EmailAlreadyInUse`, `Conflict`, `LastAdmin`, `SectionNameInUse`, `LastVenueSection`, `VenueHasUpcomingEvents`, `InvalidEventStatus`, `EventAlreadyStarted`, `EventHasNoTickets`, `SectionCapacityExceeded`, `EventHasTickets`, `SectionHasTickets`, `TicketsUnavailable`, `InvalidBookingStatus`, `BookingExpired` |
 | 500 | Unexpected exception | `InternalError` |
 
 Adding an error:
-1. Add it to `Common/ErrorCode.cs` with a `<summary>`, in the right range: `1xxx` generic, `2xxx` users, `3xxx` auth, `4xxx` venues, `5xxx` events, `6xxx` tickets. Start a new thousand for a new domain (e.g. `7xxx` bookings).
+1. Add it to `Common/ErrorCode.cs` with a `<summary>`, in the right range: `1xxx` generic, `2xxx` users, `3xxx` auth, `4xxx` venues, `5xxx` events, `6xxx` tickets, `7xxx` bookings. Start a new thousand for a new domain.
 2. Map it in `Common/ErrorCatalog.cs` to a status and a short English message. The catalog is the only place that knows the HTTP status.
 3. `ErrorCatalogTests` checks every code has an entry.
 
 Other sources of errors (no code needed in controllers):
-- `GlobalExceptionHandler`: unique-constraint race → `409 Conflict`; anything else → `500 InternalError` (logged, message never sent).
+- `GlobalExceptionHandler`: unique-constraint race or `DbUpdateConcurrencyException` (a `xmin` row version changed) → `409 Conflict`; anything else → `500 InternalError` (logged, message never sent).
 - `SessionCookieEvents`: missing/revoked session → `401 Unauthorized`; access denied → `403 Forbidden`. Never a redirect.
 
 ## Services
@@ -152,6 +153,7 @@ public sealed class EventService(IEventRepository eventRepository, ILogger<Event
 - Writes (`Add`, field changes, `MarkUpdated`) are only persisted by `SaveChangesAsync`. Several repositories share the scoped DbContext, so one `SaveChangesAsync` commits all of them together.
 - Text search uses `EF.Functions.ILike` with `LikePattern.Contains(term)` (partial) or `LikePattern.Escape(term)` (exact, case-insensitive) from `Common/LikePattern.cs`.
 - Bulk inserts (thousands of rows) skip the change tracker: `Database.ExecuteSqlAsync` with an interpolated `INSERT ... SELECT` (`uuidv7()`, `generate_series`), inside a transaction from the repository (`BeginTransactionAsync`). They run right away, not on `SaveChangesAsync` (see `TicketRepository`).
+- Updates that must not race (e.g. holding a ticket) are one conditional SQL `UPDATE ... WHERE <still free>`; the service compares the affected rows with what it asked for and returns before the commit when they differ, so disposing the transaction rolls back (see `BookingRepository`).
 - EF can't translate an `OrderBy` over a projection into a record/class constructor: project to an anonymous type, order, `ToListAsync`, then map (see `VenueRepository.GetRowSummariesAsync`).
 
 ## Models and database
@@ -199,6 +201,7 @@ public sealed class EventResponse
 ## Tests
 
 - `tests/TicketingPlatform.Tests/<Folder>/<Class>Tests.cs`, xUnit + Moq, no database.
+- Exception: behavior that only a real PostgreSQL shows (conditional updates, races) goes in `Integration/` with `PostgresFixture` (Testcontainers, `postgres:18`, migrations applied) and `[DockerFact]`, which skips the test when Docker isn't available. Each simulated request gets its own `AppDbContext` (see `BookingConcurrencyTests`).
 - **Service tests** cover business rules: mock repositories, assert the result and `Verify` saves (`Times.Once` on success, `Times.Never` on failure).
 - **Controller tests** only check the HTTP mapping: mock the service, assert the `ActionResult` type, status code and `ErrorResponse.Code`. For sign-in/out, put a mocked `IAuthenticationService` in `HttpContext.RequestServices`.
 - Name tests `Method_Outcome_Condition` (`Create_FailsWithEmailAlreadyInUse_AndDoesNotSave`), group them with `// ---- Create ----` comments, and use `[Theory]` + `[InlineData]` for variations.

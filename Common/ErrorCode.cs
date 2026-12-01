@@ -84,6 +84,30 @@ public enum ErrorCode
     /// <summary>The section has tickets, so it can't be edited or deleted.</summary>
     SectionHasTickets = 6004,
 
+    /// <summary>No booking exists with the given id, or it belongs to another user.</summary>
+    BookingNotFound = 7000,
+
+    /// <summary>
+    /// Some of the requested tickets aren't free anymore, or a general admission section doesn't have that many free
+    /// tickets in the batch on sale. Nothing is reserved.
+    /// </summary>
+    TicketsUnavailable = 7001,
+
+    /// <summary>
+    /// A ticket doesn't exist, isn't of the event, isn't of a seated section, or is of a batch that isn't on sale yet;
+    /// or a general admission item names a section that isn't a general admission section of the event's venue.
+    /// </summary>
+    InvalidTickets = 7002,
+
+    /// <summary>The booking's current status doesn't allow the action (e.g. cancelling a confirmed booking).</summary>
+    InvalidBookingStatus = 7003,
+
+    /// <summary>The booking wasn't confirmed in time: its tickets went back on sale.</summary>
+    BookingExpired = 7004,
+
+    /// <summary>The payment was declined.</summary>
+    PaymentDeclined = 7005,
+
     /// <summary>An unexpected error happened on the server.</summary>
     InternalError = 9000
 }

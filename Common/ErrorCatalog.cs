@@ -34,6 +34,12 @@ public static class ErrorCatalog
         [ErrorCode.SectionCapacityExceeded] = new(StatusCodes.Status409Conflict, "The section doesn't have that many places left."),
         [ErrorCode.EventHasTickets] = new(StatusCodes.Status409Conflict, "The event already has tickets."),
         [ErrorCode.SectionHasTickets] = new(StatusCodes.Status409Conflict, "The section has tickets."),
+        [ErrorCode.BookingNotFound] = new(StatusCodes.Status404NotFound, "Booking not found."),
+        [ErrorCode.TicketsUnavailable] = new(StatusCodes.Status409Conflict, "Some of the tickets aren't available anymore."),
+        [ErrorCode.InvalidTickets] = new(StatusCodes.Status400BadRequest, "Some of the tickets or sections can't be booked for this event."),
+        [ErrorCode.InvalidBookingStatus] = new(StatusCodes.Status409Conflict, "The booking's status doesn't allow this action."),
+        [ErrorCode.BookingExpired] = new(StatusCodes.Status409Conflict, "The booking has expired."),
+        [ErrorCode.PaymentDeclined] = new(StatusCodes.Status402PaymentRequired, "The payment was declined."),
         [ErrorCode.InternalError] = new(StatusCodes.Status500InternalServerError, "An unexpected error occurred."),
     };
 

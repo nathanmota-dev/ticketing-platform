@@ -85,4 +85,13 @@ public class AuthorizationAttributesTests
         Assert.NotNull(authorize);
         Assert.Equal(AuthorizationPolicies.AdminOrOrganizer, authorize.Policy);
     }
+
+    [Fact]
+    public void BookingsController_NeedsLogin_ForEveryRoute()
+    {
+        Assert.NotNull(typeof(BookingsController).GetCustomAttribute<AuthorizeAttribute>());
+        Assert.DoesNotContain(
+            typeof(BookingsController).GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly),
+            m => IsAnonymous(typeof(BookingsController), m));
+    }
 }

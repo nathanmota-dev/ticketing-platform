@@ -25,6 +25,15 @@ public class Ticket
 
     public TicketStatus Status { get; set; } = TicketStatus.Available;
 
+    /// <summary>The booking that holds the ticket now (reserved or sold), or null when it's free.</summary>
+    public Guid? BookingId { get; set; }
+
+    /// <summary>
+    /// UTC. Until when a <see cref="TicketStatus.Reserved"/> ticket is held. After it, the ticket counts as free and
+    /// the next reserve takes it back.
+    /// </summary>
+    public DateTime? ReservedUntil { get; set; }
+
     /// <summary>PostgreSQL <c>xmin</c>, used as concurrency token by EF updates.</summary>
     public uint Version { get; set; }
 }

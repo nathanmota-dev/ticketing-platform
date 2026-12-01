@@ -28,6 +28,10 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
 
     public DbSet<Ticket> Tickets => Set<Ticket>();
 
+    public DbSet<Booking> Bookings => Set<Booking>();
+
+    public DbSet<BookingItem> BookingItems => Set<BookingItem>();
+
     public DbSet<DataProtectionKey> DataProtectionKeys => Set<DataProtectionKey>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -219,6 +223,60 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             ticket.HasOne<TicketBatch>()
                 .WithMany()
                 .HasForeignKey(t => t.BatchId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            // Bookings are never deleted; the services clear booking_id when they release a ticket.
+            ticket.HasOne<Booking>()
+                .WithMany()
+                .HasForeignKey(t => t.BookingId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            ticket.HasIndex(t => t.BookingId);
+        });
+
+        modelBuilder.Entity<Booking>(booking =>
+        {
+            booking.HasKey(b => b.Id);
+            booking.Property(b => b.Status).HasConversion<string>().HasMaxLength(20);
+            booking.Property(b => b.TotalAmount).HasPrecision(10, 2);
+            booking.Property(b => b.PaymentReference).HasMaxLength(100);
+            booking.Property(b => b.Version).IsRowVersion();
+
+            // "My bookings" lists the user's bookings, newest first.
+            booking.HasIndex(b => new { b.UserId, b.CreatedAt });
+            booking.HasIndex(b => b.EventId);
+
+            // Matches the filter on Ticket. Only drafts are deleted and drafts never sell, so it hides nothing in practice.
+            booking.HasQueryFilter(b => !b.Event.IsDeleted && !b.Event.Venue.IsDeleted);
+
+            booking.HasOne<User>()
+                .WithMany()
+                .HasForeignKey(b => b.UserId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            booking.HasOne(b => b.Event)
+                .WithMany()
+                .HasForeignKey(b => b.EventId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            booking.HasMany(b => b.Items)
+                .WithOne(i => i.Booking)
+                .HasForeignKey(i => i.BookingId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<BookingItem>(item =>
+        {
+            item.HasKey(i => new { i.BookingId, i.TicketId });
+            item.Property(i => i.Price).HasPrecision(10, 2);
+
+            item.HasIndex(i => i.TicketId);
+
+            item.HasQueryFilter(i => !i.Booking.Event.IsDeleted && !i.Booking.Event.Venue.IsDeleted);
+
+            item.HasOne<Ticket>()
+                .WithMany()
+                .HasForeignKey(i => i.TicketId)
                 .OnDelete(DeleteBehavior.Restrict);
         });
     }
