@@ -45,7 +45,7 @@ public sealed class TicketService(
         }
 
         var sections = venue.Sections.ToDictionary(s => s.Id);
-        var stocks = await ticketRepository.GetBatchStocksAsync(ev.Id, cancellationToken: cancellationToken);
+        var stocks = await ticketRepository.GetBatchStocksAsync(ev.Id, now, cancellationToken: cancellationToken);
 
         IReadOnlyList<SeatRowSummary>? rowSummaries = null;
         var plans = new List<(TicketBatch Batch, VenueSection Section, IReadOnlyCollection<string>? Rows)>();
@@ -157,7 +157,8 @@ public sealed class TicketService(
             return ServiceResult<EventTicketsResponse>.Failure(ErrorCode.EventNotFound);
         }
 
-        var stocks = await ticketRepository.GetBatchStocksAsync(ev.Id, cancellationToken: cancellationToken);
+        var now = timeProvider.GetUtcNow().UtcDateTime;
+        var stocks = await ticketRepository.GetBatchStocksAsync(ev.Id, now, cancellationToken: cancellationToken);
 
         return ServiceResult<EventTicketsResponse>.Success(new EventTicketsResponse
         {
@@ -185,7 +186,8 @@ public sealed class TicketService(
             return ServiceResult<SectionSeatsResponse>.Failure(ErrorCode.VenueSectionNotFound);
         }
 
-        var stocks = await ticketRepository.GetBatchStocksAsync(ev.Id, section.Id, cancellationToken);
+        var now = timeProvider.GetUtcNow().UtcDateTime;
+        var stocks = await ticketRepository.GetBatchStocksAsync(ev.Id, now, section.Id, cancellationToken);
         var sectionResponse = ToSectionResponse(section, stocks);
 
         IReadOnlyList<SeatTicketResponse> seats = [];
@@ -193,7 +195,7 @@ public sealed class TicketService(
         {
             var batchNumbers = stocks.ToDictionary(b => b.BatchId, b => b.Number);
             var currentBatch = sectionResponse.CurrentBatch?.Number;
-            var seatMap = await ticketRepository.GetSeatMapAsync(ev.Id, section.Id, cancellationToken);
+            var seatMap = await ticketRepository.GetSeatMapAsync(ev.Id, section.Id, now, cancellationToken);
 
             seats = seatMap
                 .Select(s =>

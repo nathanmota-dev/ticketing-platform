@@ -1,0 +1,548 @@
+using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
+using ticketing_platform.Common;
+using ticketing_platform.DTOs;
+using ticketing_platform.Models;
+using ticketing_platform.Repositories;
+using ticketing_platform.Services;
+using ticketing_platform.Services.Payments;
+using ticketing_platform.Services.Security;
+
+namespace TicketingPlatform.Tests.Services;
+
+/// <summary>
+/// Business rules of the purchase. The conditional updates themselves (two users, one ticket) run against a real
+/// PostgreSQL in Integration/BookingConcurrencyTests.
+/// </summary>
+public class BookingServiceTests
+{
+    private static readonly DateTimeOffset Now = new(2026, 12, 1, 12, 0, 0, TimeSpan.Zero);
+    private static readonly CurrentUser Buyer = new(Guid.NewGuid(), IsAdmin: false);
+    private static readonly CurrentUser OtherUser = new(Guid.NewGuid(), IsAdmin: false);
+    private static readonly CurrentUser Admin = new(Guid.NewGuid(), IsAdmin: true);
+
+    private readonly Mock<IBookingRepository> _bookings = new();
+    private readonly Mock<IEventRepository> _events = new();
+    private readonly Mock<IVenueRepository> _venues = new();
+    private readonly Mock<ITicketRepository> _tickets = new();
+    private readonly Mock<IPaymentService> _payments = new();
+    private readonly Mock<IDbContextTransaction> _transaction = new();
+    private readonly BookingService _service;
+
+    private readonly VenueSection _pista = new() { Name = "Pista", Type = VenueSectionType.GeneralAdmission, Capacity = 100 };
+    private readonly VenueSection _cadeira = new() { Name = "Cadeira A", Type = VenueSectionType.Seated, Capacity = 6 };
+    private readonly Venue _venue;
+    private readonly Guid _batch1 = Guid.NewGuid();
+    private readonly Guid _batch2 = Guid.NewGuid();
+
+    public BookingServiceTests()
+    {
+        var time = new Mock<TimeProvider>();
+        time.Setup(t => t.GetUtcNow()).Returns(Now);
+
+        _venue = new Venue
+        {
+            Name = "Allianz Parque",
+            Address = "Av. Francisco Matarazzo, 1705",
+            City = "São Paulo",
+            State = "SP",
+            Country = "BR",
+            CreatedById = Guid.NewGuid()
+        };
+        foreach (var section in new[] { _pista, _cadeira })
+        {
+            section.VenueId = _venue.Id;
+            section.Venue = _venue;
+            _venue.Sections.Add(section);
+        }
+
+        _venues.Setup(v => v.GetByIdAsync(_venue.Id, It.IsAny<CancellationToken>())).ReturnsAsync(_venue);
+        _bookings.Setup(b => b.BeginTransactionAsync(It.IsAny<CancellationToken>())).ReturnsAsync(_transaction.Object);
+        _bookings
+            .Setup(b => b.GetItemDetailsAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
+        _bookings
+            .Setup(b => b.InsertItemsAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((2, 550m));
+        _payments
+            .Setup(p => p.ChargeAsync(It.IsAny<Guid>(), It.IsAny<decimal>(), It.IsAny<PaymentDetails>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(PaymentResult.Approve("fake_123"));
+
+        // Cadeira: batch 1 is on sale, batch 2 hasn't opened.
+        _tickets
+            .Setup(t => t.GetBatchStocksAsync(It.IsAny<Guid>(), It.IsAny<DateTime>(), null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(
+            [
+                new TicketBatchStock(_batch1, _cadeira.Id, 1, 350m, 3, 2),
+                new TicketBatchStock(_batch2, _cadeira.Id, 2, 400m, 3, 3)
+            ]);
+
+        _service = new BookingService(
+            _bookings.Object, _events.Object, _venues.Object, _tickets.Object, _payments.Object, time.Object,
+            NullLogger<BookingService>.Instance);
+    }
+
+    private Event GivenEvent(EventStatus status = EventStatus.Published, DateTime? startsAt = null)
+    {
+        var ev = new Event
+        {
+            OrganizerId = Guid.NewGuid(),
+            VenueId = _venue.Id,
+            Venue = _venue,
+            Name = "Show",
+            Category = "show",
+            StartsAt = startsAt ?? Now.UtcDateTime.AddDays(30),
+            Status = status
+        };
+        _events.Setup(e => e.GetByIdAsync(ev.Id, It.IsAny<CancellationToken>())).ReturnsAsync(ev);
+        return ev;
+    }
+
+    private ReserveCandidate GivenSeatTicket(Event ev, Guid? batchId = null, Guid? eventId = null, bool seat = true) =>
+        new(Guid.NewGuid(), eventId ?? ev.Id, seat ? _cadeira.Id : _pista.Id, seat ? Guid.NewGuid() : null, batchId ?? _batch1);
+
+    private void GivenCandidates(params ReserveCandidate[] candidates) =>
+        _bookings
+            .Setup(b => b.GetReserveCandidatesAsync(It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(candidates);
+
+    private void GivenSeatsHeld(int held) =>
+        _bookings
+            .Setup(b => b.ReserveTicketsAsync(
+                It.IsAny<Guid>(), It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<DateTime>(), It.IsAny<DateTime>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(held);
+
+    private void GivenGeneralAdmissionHeld(int held) =>
+        _bookings
+            .Setup(b => b.ReserveGeneralAdmissionAsync(
+                It.IsAny<Guid>(), It.IsAny<Guid>(), _pista.Id, It.IsAny<int>(), It.IsAny<DateTime>(), It.IsAny<DateTime>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(held);
+
+    private Booking GivenBooking(
+        CurrentUser owner, BookingStatus status = BookingStatus.Pending, DateTime? expiresAt = null,
+        EventStatus eventStatus = EventStatus.Published, int items = 2)
+    {
+        var ev = GivenEvent(eventStatus);
+        var booking = new Booking
+        {
+            UserId = owner.UserId,
+            EventId = ev.Id,
+            Event = ev,
+            Status = status,
+            TotalAmount = 550m,
+            ExpiresAt = expiresAt ?? Now.UtcDateTime.AddMinutes(5),
+            CreatedAt = Now.UtcDateTime.AddMinutes(-5),
+            Items = Enumerable.Range(0, items).Select(_ => new BookingItem { TicketId = Guid.NewGuid(), Price = 275m }).ToList()
+        };
+        _bookings.Setup(b => b.GetByIdAsync(booking.Id, It.IsAny<CancellationToken>())).ReturnsAsync(booking);
+        _bookings.Setup(b => b.SellTicketsAsync(booking.Id, It.IsAny<CancellationToken>())).ReturnsAsync(items);
+        return booking;
+    }
+
+    private static CreateBookingRequest Request(Event ev, IEnumerable<Guid>? ticketIds = null, params GeneralAdmissionItem[] ga) =>
+        new() { EventId = ev.Id, TicketIds = ticketIds?.ToList() ?? [], GeneralAdmission = [.. ga] };
+
+    private GeneralAdmissionItem Pista(int quantity = 2) => new() { SectionId = _pista.Id, Quantity = quantity };
+
+    private static ConfirmBookingRequest Payment() => new()
+    {
+        PaymentDetails = new PaymentDetailsRequest { CardNumber = "4242424242424242", HolderName = "Maria Silva" }
+    };
+
+    private void VerifyNoBookingCreated()
+    {
+        _bookings.Verify(b => b.Add(It.IsAny<Booking>()), Times.Never);
+        _bookings.Verify(b => b.BeginTransactionAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    // ---- Reserve ----
+
+    [Fact]
+    public async Task Reserve_CreatesPendingBooking_HeldForTenMinutes()
+    {
+        var ev = GivenEvent();
+        var seat = GivenSeatTicket(ev);
+        GivenCandidates(seat);
+        GivenSeatsHeld(1);
+        GivenGeneralAdmissionHeld(1);
+        Booking? added = null;
+        _bookings.Setup(b => b.Add(It.IsAny<Booking>())).Callback<Booking>(b => added = b);
+
+        var result = await _service.ReserveAsync(Buyer, Request(ev, [seat.TicketId], Pista(1)));
+
+        Assert.True(result.IsSuccess);
+        Assert.NotNull(added);
+        Assert.Equal(Buyer.UserId, added.UserId);
+        Assert.Equal(BookingStatus.Pending, result.Data!.Status);
+        Assert.Equal(Now.UtcDateTime.AddMinutes(10), result.Data.ExpiresAt);
+        Assert.Equal(550m, result.Data.TotalAmount);
+        _bookings.Verify(b => b.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Exactly(2));
+        _transaction.Verify(t => t.CommitAsync(It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task Reserve_FailsWithEventNotFound_ForMissingEvent()
+    {
+        var result = await _service.ReserveAsync(Buyer, new CreateBookingRequest { EventId = Guid.NewGuid(), GeneralAdmission = [Pista()] });
+
+        Assert.Equal(ErrorCode.EventNotFound, result.Error);
+        VerifyNoBookingCreated();
+    }
+
+    [Fact]
+    public async Task Reserve_FailsWithEventNotFound_ForDraftOfAnotherOrganizer()
+    {
+        var ev = GivenEvent(EventStatus.Draft);
+
+        var result = await _service.ReserveAsync(Buyer, Request(ev, null, Pista()));
+
+        Assert.Equal(ErrorCode.EventNotFound, result.Error);
+        VerifyNoBookingCreated();
+    }
+
+    [Theory]
+    [InlineData(EventStatus.Cancelled)]
+    public async Task Reserve_FailsWithInvalidEventStatus_WhenNotPublished(EventStatus status)
+    {
+        var ev = GivenEvent(status);
+
+        var result = await _service.ReserveAsync(Buyer, Request(ev, null, Pista()));
+
+        Assert.Equal(ErrorCode.InvalidEventStatus, result.Error);
+        VerifyNoBookingCreated();
+    }
+
+    [Fact]
+    public async Task Reserve_FailsWithInvalidEventStatus_ForDraftOfTheAdmin()
+    {
+        var ev = GivenEvent(EventStatus.Draft);
+
+        var result = await _service.ReserveAsync(Admin, Request(ev, null, Pista()));
+
+        Assert.Equal(ErrorCode.InvalidEventStatus, result.Error);
+    }
+
+    [Fact]
+    public async Task Reserve_FailsWithEventAlreadyStarted()
+    {
+        var ev = GivenEvent(startsAt: Now.UtcDateTime.AddMinutes(-1));
+
+        var result = await _service.ReserveAsync(Buyer, Request(ev, null, Pista()));
+
+        Assert.Equal(ErrorCode.EventAlreadyStarted, result.Error);
+        VerifyNoBookingCreated();
+    }
+
+    [Fact]
+    public async Task Reserve_FailsWithInvalidTickets_ForSeatedSectionAsGeneralAdmission()
+    {
+        var ev = GivenEvent();
+
+        var result = await _service.ReserveAsync(
+            Buyer, Request(ev, null, new GeneralAdmissionItem { SectionId = _cadeira.Id, Quantity = 1 }));
+
+        Assert.Equal(ErrorCode.InvalidTickets, result.Error);
+        VerifyNoBookingCreated();
+    }
+
+    [Fact]
+    public async Task Reserve_FailsWithInvalidTickets_ForSectionOfAnotherVenue()
+    {
+        var ev = GivenEvent();
+
+        var result = await _service.ReserveAsync(
+            Buyer, Request(ev, null, new GeneralAdmissionItem { SectionId = Guid.NewGuid(), Quantity = 1 }));
+
+        Assert.Equal(ErrorCode.InvalidTickets, result.Error);
+    }
+
+    [Fact]
+    public async Task Reserve_FailsWithInvalidTickets_ForMissingTicket()
+    {
+        var ev = GivenEvent();
+        GivenCandidates();
+
+        var result = await _service.ReserveAsync(Buyer, Request(ev, [Guid.NewGuid()]));
+
+        Assert.Equal(ErrorCode.InvalidTickets, result.Error);
+        VerifyNoBookingCreated();
+    }
+
+    [Fact]
+    public async Task Reserve_FailsWithInvalidTickets_ForTicketOfAnotherEvent()
+    {
+        var ev = GivenEvent();
+        var seat = GivenSeatTicket(ev, eventId: Guid.NewGuid());
+        GivenCandidates(seat);
+
+        var result = await _service.ReserveAsync(Buyer, Request(ev, [seat.TicketId]));
+
+        Assert.Equal(ErrorCode.InvalidTickets, result.Error);
+    }
+
+    [Fact]
+    public async Task Reserve_FailsWithInvalidTickets_ForGeneralAdmissionTicketById()
+    {
+        var ev = GivenEvent();
+        var ticket = GivenSeatTicket(ev, seat: false);
+        GivenCandidates(ticket);
+
+        var result = await _service.ReserveAsync(Buyer, Request(ev, [ticket.TicketId]));
+
+        Assert.Equal(ErrorCode.InvalidTickets, result.Error);
+    }
+
+    [Fact]
+    public async Task Reserve_FailsWithInvalidTickets_ForBatchNotOnSaleYet()
+    {
+        var ev = GivenEvent();
+        var seat = GivenSeatTicket(ev, batchId: _batch2);
+        GivenCandidates(seat);
+
+        var result = await _service.ReserveAsync(Buyer, Request(ev, [seat.TicketId]));
+
+        Assert.Equal(ErrorCode.InvalidTickets, result.Error);
+        VerifyNoBookingCreated();
+    }
+
+    [Fact]
+    public async Task Reserve_FailsWithTicketsUnavailable_AndRollsBack_WhenASeatIsTaken()
+    {
+        var ev = GivenEvent();
+        var seats = new[] { GivenSeatTicket(ev), GivenSeatTicket(ev) };
+        GivenCandidates(seats);
+        GivenSeatsHeld(1);
+
+        var result = await _service.ReserveAsync(Buyer, Request(ev, seats.Select(s => s.TicketId)));
+
+        Assert.Equal(ErrorCode.TicketsUnavailable, result.Error);
+        _transaction.Verify(t => t.CommitAsync(It.IsAny<CancellationToken>()), Times.Never);
+        _bookings.Verify(b => b.InsertItemsAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Reserve_FailsWithTicketsUnavailable_AndRollsBack_WhenGeneralAdmissionIsShort()
+    {
+        var ev = GivenEvent();
+        GivenGeneralAdmissionHeld(1);
+
+        var result = await _service.ReserveAsync(Buyer, Request(ev, null, Pista(2)));
+
+        Assert.Equal(ErrorCode.TicketsUnavailable, result.Error);
+        _transaction.Verify(t => t.CommitAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    // ---- Confirm ----
+
+    [Fact]
+    public async Task Confirm_SellsTicketsAndRecordsPayment()
+    {
+        var booking = GivenBooking(Buyer);
+
+        var result = await _service.ConfirmAsync(booking.Id, Buyer, Payment());
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(BookingStatus.Confirmed, result.Data!.Status);
+        Assert.Equal(Now.UtcDateTime, result.Data.ConfirmedAt);
+        Assert.Equal("fake_123", booking.PaymentReference);
+        _payments.Verify(p => p.ChargeAsync(booking.Id, 550m, It.IsAny<PaymentDetails>(), It.IsAny<CancellationToken>()), Times.Once);
+        _transaction.Verify(t => t.CommitAsync(It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task Confirm_Works_ForAdmin()
+    {
+        var booking = GivenBooking(Buyer);
+
+        var result = await _service.ConfirmAsync(booking.Id, Admin, Payment());
+
+        Assert.True(result.IsSuccess);
+    }
+
+    [Fact]
+    public async Task Confirm_FailsWithBookingNotFound_ForAnotherUser()
+    {
+        var booking = GivenBooking(Buyer);
+
+        var result = await _service.ConfirmAsync(booking.Id, OtherUser, Payment());
+
+        Assert.Equal(ErrorCode.BookingNotFound, result.Error);
+        _bookings.Verify(b => b.SellTicketsAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Confirm_FailsWithBookingExpired_AndReleasesTickets()
+    {
+        var booking = GivenBooking(Buyer, expiresAt: Now.UtcDateTime.AddSeconds(-1));
+
+        var result = await _service.ConfirmAsync(booking.Id, Buyer, Payment());
+
+        Assert.Equal(ErrorCode.BookingExpired, result.Error);
+        Assert.Equal(BookingStatus.Expired, booking.Status);
+        _bookings.Verify(b => b.ReleaseTicketsAsync(booking.Id, It.IsAny<CancellationToken>()), Times.Once);
+        _bookings.Verify(b => b.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Once);
+        _payments.Verify(p => p.ChargeAsync(It.IsAny<Guid>(), It.IsAny<decimal>(), It.IsAny<PaymentDetails>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Theory]
+    [InlineData(BookingStatus.Confirmed)]
+    [InlineData(BookingStatus.Cancelled)]
+    [InlineData(BookingStatus.Expired)]
+    public async Task Confirm_FailsWithInvalidBookingStatus_WhenNotPending(BookingStatus status)
+    {
+        var booking = GivenBooking(Buyer, status);
+
+        var result = await _service.ConfirmAsync(booking.Id, Buyer, Payment());
+
+        Assert.Equal(ErrorCode.InvalidBookingStatus, result.Error);
+        _bookings.Verify(b => b.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Confirm_FailsWithInvalidEventStatus_WhenEventWasCancelled()
+    {
+        var booking = GivenBooking(Buyer, eventStatus: EventStatus.Cancelled);
+
+        var result = await _service.ConfirmAsync(booking.Id, Buyer, Payment());
+
+        Assert.Equal(ErrorCode.InvalidEventStatus, result.Error);
+        _bookings.Verify(b => b.SellTicketsAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Confirm_FailsWithConflict_AndDoesNotCharge_WhenTicketsWereTaken()
+    {
+        var booking = GivenBooking(Buyer);
+        _bookings.Setup(b => b.SellTicketsAsync(booking.Id, It.IsAny<CancellationToken>())).ReturnsAsync(1);
+
+        var result = await _service.ConfirmAsync(booking.Id, Buyer, Payment());
+
+        Assert.Equal(ErrorCode.Conflict, result.Error);
+        _payments.Verify(p => p.ChargeAsync(It.IsAny<Guid>(), It.IsAny<decimal>(), It.IsAny<PaymentDetails>(), It.IsAny<CancellationToken>()), Times.Never);
+        _transaction.Verify(t => t.CommitAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Confirm_FailsWithPaymentDeclined_AndRollsBack()
+    {
+        var booking = GivenBooking(Buyer);
+        _payments
+            .Setup(p => p.ChargeAsync(It.IsAny<Guid>(), It.IsAny<decimal>(), It.IsAny<PaymentDetails>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(PaymentResult.Decline());
+
+        var result = await _service.ConfirmAsync(booking.Id, Buyer, Payment());
+
+        Assert.Equal(ErrorCode.PaymentDeclined, result.Error);
+        Assert.Equal(BookingStatus.Pending, booking.Status);
+        _bookings.Verify(b => b.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
+        _transaction.Verify(t => t.CommitAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    // ---- Cancel ----
+
+    [Fact]
+    public async Task Cancel_ReleasesTickets()
+    {
+        var booking = GivenBooking(Buyer);
+
+        var result = await _service.CancelAsync(booking.Id, Buyer);
+
+        Assert.Equal(BookingStatus.Cancelled, result.Data!.Status);
+        _bookings.Verify(b => b.ReleaseTicketsAsync(booking.Id, It.IsAny<CancellationToken>()), Times.Once);
+        _transaction.Verify(t => t.CommitAsync(It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task Cancel_FailsWithBookingNotFound_ForAnotherUser()
+    {
+        var booking = GivenBooking(Buyer);
+
+        var result = await _service.CancelAsync(booking.Id, OtherUser);
+
+        Assert.Equal(ErrorCode.BookingNotFound, result.Error);
+        _bookings.Verify(b => b.ReleaseTicketsAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Cancel_FailsWithInvalidBookingStatus_WhenConfirmed()
+    {
+        var booking = GivenBooking(Buyer, BookingStatus.Confirmed);
+
+        var result = await _service.CancelAsync(booking.Id, Buyer);
+
+        Assert.Equal(ErrorCode.InvalidBookingStatus, result.Error);
+        _bookings.Verify(b => b.ReleaseTicketsAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Cancel_FailsWithBookingExpired_WhenHoldRanOut()
+    {
+        var booking = GivenBooking(Buyer, expiresAt: Now.UtcDateTime);
+
+        var result = await _service.CancelAsync(booking.Id, Buyer);
+
+        Assert.Equal(ErrorCode.BookingExpired, result.Error);
+        Assert.Equal(BookingStatus.Expired, booking.Status);
+    }
+
+    // ---- GetById ----
+
+    [Fact]
+    public async Task GetById_MarksDueBookingAsExpired()
+    {
+        var booking = GivenBooking(Buyer, expiresAt: Now.UtcDateTime.AddMinutes(-1));
+
+        var result = await _service.GetByIdAsync(booking.Id, Buyer);
+
+        Assert.Equal(BookingStatus.Expired, result.Data!.Status);
+        _bookings.Verify(b => b.ReleaseTicketsAsync(booking.Id, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task GetById_DoesNotWrite_ForPendingBookingInTime()
+    {
+        var booking = GivenBooking(Buyer);
+
+        var result = await _service.GetByIdAsync(booking.Id, Buyer);
+
+        Assert.Equal(BookingStatus.Pending, result.Data!.Status);
+        _bookings.Verify(b => b.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task GetById_FailsWithBookingNotFound_ForAnotherUser()
+    {
+        var booking = GivenBooking(Buyer);
+
+        var result = await _service.GetByIdAsync(booking.Id, OtherUser);
+
+        Assert.Equal(ErrorCode.BookingNotFound, result.Error);
+    }
+
+    // ---- ListMine ----
+
+    [Fact]
+    public async Task ListMine_ExpiresDueBookingsFirst_ThenPagesTheCallersBookings()
+    {
+        var booking = GivenBooking(Buyer);
+        var calls = new List<string>();
+        _bookings
+            .Setup(b => b.ExpireDueForUserAsync(Buyer.UserId, Now.UtcDateTime, It.IsAny<CancellationToken>()))
+            .Callback(() => calls.Add("expire"))
+            .Returns(Task.CompletedTask);
+        _bookings
+            .Setup(b => b.ListForUserAsync(Buyer.UserId, BookingStatus.Pending, 20, 20, It.IsAny<CancellationToken>()))
+            .Callback(() => calls.Add("list"))
+            .ReturnsAsync(([booking], 21));
+
+        var result = await _service.ListMineAsync(Buyer, new BookingQuery { Status = BookingStatus.Pending, Page = 2 });
+
+        Assert.Equal(["expire", "list"], calls);
+        Assert.Equal(21, result.Data!.Total);
+        var item = Assert.Single(result.Data.Items);
+        Assert.Equal(2, item.TicketCount);
+    }
+}

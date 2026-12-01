@@ -4,12 +4,13 @@ using ticketing_platform.Models;
 namespace ticketing_platform.Repositories;
 
 /// <summary>
-/// A batch of tickets and how many of its tickets are still <see cref="TicketStatus.Available"/>.
+/// A batch of tickets and how many of its tickets are still free: available, or reserved with a hold that ran out.
 /// </summary>
 public sealed record TicketBatchStock(Guid BatchId, Guid SectionId, int Number, decimal Price, int Quantity, int Available);
 
 /// <summary>
 /// A seat of a section and its ticket for an event. The ticket fields are null when no batch includes the seat.
+/// A reserved ticket whose hold ran out comes back as <see cref="TicketStatus.Available"/>.
 /// </summary>
 public sealed record SeatTicket(
     Guid SeatId, string RowLabel, int Number, Guid? TicketId, Guid? BatchId, decimal? Price, TicketStatus? Status);
@@ -21,16 +22,23 @@ public sealed record SeatTicket(
 /// </summary>
 public interface ITicketRepository
 {
-    /// <summary>Gets the batches of the event (only of one section when <paramref name="sectionId"/> is set), by section and number.</summary>
+    /// <summary>
+    /// Gets the batches of the event (only of one section when <paramref name="sectionId"/> is set), by section and
+    /// number. Free tickets are counted at <paramref name="now"/>.
+    /// </summary>
     Task<IReadOnlyList<TicketBatchStock>> GetBatchStocksAsync(
-        Guid eventId, Guid? sectionId = null, CancellationToken cancellationToken = default);
+        Guid eventId, DateTime now, Guid? sectionId = null, CancellationToken cancellationToken = default);
 
     /// <summary>Counts the seats of the section, in the given rows, that don't have a ticket for the event yet.</summary>
     Task<int> CountSeatsWithoutTicketAsync(
         Guid eventId, Guid sectionId, IReadOnlyCollection<string> rowLabels, CancellationToken cancellationToken = default);
 
-    /// <summary>Gets every seat of the section with its ticket for the event, ordered by row position and number.</summary>
-    Task<IReadOnlyList<SeatTicket>> GetSeatMapAsync(Guid eventId, Guid sectionId, CancellationToken cancellationToken = default);
+    /// <summary>
+    /// Gets every seat of the section with its ticket for the event, ordered by row position and number.
+    /// Ticket statuses are read at <paramref name="now"/>.
+    /// </summary>
+    Task<IReadOnlyList<SeatTicket>> GetSeatMapAsync(
+        Guid eventId, Guid sectionId, DateTime now, CancellationToken cancellationToken = default);
 
     /// <summary>Whether the event has any ticket.</summary>
     Task<bool> EventHasTicketsAsync(Guid eventId, CancellationToken cancellationToken = default);

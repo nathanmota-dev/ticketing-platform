@@ -56,7 +56,7 @@ public class TicketServiceTests
 
         _tickets.Setup(t => t.BeginTransactionAsync(It.IsAny<CancellationToken>())).ReturnsAsync(_transaction.Object);
         _tickets
-            .Setup(t => t.GetBatchStocksAsync(It.IsAny<Guid>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+            .Setup(t => t.GetBatchStocksAsync(It.IsAny<Guid>(), It.IsAny<DateTime>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync([]);
         _tickets
             .Setup(t => t.InsertGeneralAdmissionTicketsAsync(It.IsAny<TicketBatch>(), It.IsAny<CancellationToken>()))
@@ -89,12 +89,12 @@ public class TicketServiceTests
     private void GivenStocks(Event ev, params TicketBatchStock[] stocks)
     {
         _tickets
-            .Setup(t => t.GetBatchStocksAsync(ev.Id, null, It.IsAny<CancellationToken>()))
+            .Setup(t => t.GetBatchStocksAsync(ev.Id, It.IsAny<DateTime>(), null, It.IsAny<CancellationToken>()))
             .ReturnsAsync(stocks);
         foreach (var group in stocks.GroupBy(s => s.SectionId))
         {
             _tickets
-                .Setup(t => t.GetBatchStocksAsync(ev.Id, group.Key, It.IsAny<CancellationToken>()))
+                .Setup(t => t.GetBatchStocksAsync(ev.Id, It.IsAny<DateTime>(), group.Key, It.IsAny<CancellationToken>()))
                 .ReturnsAsync(group.ToList());
         }
     }
@@ -390,7 +390,7 @@ public class TicketServiceTests
             new TicketBatchStock(first, _cadeira.Id, 1, 400m, 3, 1),
             new TicketBatchStock(second, _cadeira.Id, 2, 300m, 2, 2));
         _tickets
-            .Setup(t => t.GetSeatMapAsync(ev.Id, _cadeira.Id, It.IsAny<CancellationToken>()))
+            .Setup(t => t.GetSeatMapAsync(ev.Id, _cadeira.Id, It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync([
                 new SeatTicket(Guid.NewGuid(), "A", 1, Guid.NewGuid(), first, 400m, TicketStatus.Available),
                 new SeatTicket(Guid.NewGuid(), "A", 2, Guid.NewGuid(), first, 400m, TicketStatus.Sold),
@@ -418,7 +418,7 @@ public class TicketServiceTests
 
         Assert.True(result.IsSuccess);
         Assert.Empty(result.Data!.Seats);
-        _tickets.Verify(t => t.GetSeatMapAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+        _tickets.Verify(t => t.GetSeatMapAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]

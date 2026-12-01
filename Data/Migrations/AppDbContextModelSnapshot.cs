@@ -45,6 +45,91 @@ namespace ticketing_platform.Data.Migrations
                     b.ToTable("data_protection_keys", (string)null);
                 });
 
+            modelBuilder.Entity("ticketing_platform.Models.Booking", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<DateTime?>("ConfirmedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("confirmed_at");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<Guid>("EventId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("event_id");
+
+                    b.Property<DateTime>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("expires_at");
+
+                    b.Property<string>("PaymentReference")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("payment_reference");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("status");
+
+                    b.Property<decimal>("TotalAmount")
+                        .HasPrecision(10, 2)
+                        .HasColumnType("numeric(10,2)")
+                        .HasColumnName("total_amount");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.Property<uint>("Version")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
+                    b.HasKey("Id")
+                        .HasName("pk_bookings");
+
+                    b.HasIndex("EventId")
+                        .HasDatabaseName("ix_bookings_event_id");
+
+                    b.HasIndex("UserId", "CreatedAt")
+                        .HasDatabaseName("ix_bookings_user_id_created_at");
+
+                    b.ToTable("bookings", (string)null);
+                });
+
+            modelBuilder.Entity("ticketing_platform.Models.BookingItem", b =>
+                {
+                    b.Property<Guid>("BookingId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("booking_id");
+
+                    b.Property<Guid>("TicketId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("ticket_id");
+
+                    b.Property<decimal>("Price")
+                        .HasPrecision(10, 2)
+                        .HasColumnType("numeric(10,2)")
+                        .HasColumnName("price");
+
+                    b.HasKey("BookingId", "TicketId")
+                        .HasName("pk_booking_items");
+
+                    b.HasIndex("TicketId")
+                        .HasDatabaseName("ix_booking_items_ticket_id");
+
+                    b.ToTable("booking_items", (string)null);
+                });
+
             modelBuilder.Entity("ticketing_platform.Models.Event", b =>
                 {
                     b.Property<Guid>("Id")
@@ -222,6 +307,10 @@ namespace ticketing_platform.Data.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("batch_id");
 
+                    b.Property<Guid?>("BookingId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("booking_id");
+
                     b.Property<Guid>("EventId")
                         .HasColumnType("uuid")
                         .HasColumnName("event_id");
@@ -230,6 +319,10 @@ namespace ticketing_platform.Data.Migrations
                         .HasPrecision(10, 2)
                         .HasColumnType("numeric(10,2)")
                         .HasColumnName("price");
+
+                    b.Property<DateTime?>("ReservedUntil")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("reserved_until");
 
                     b.Property<Guid?>("SeatId")
                         .HasColumnType("uuid")
@@ -256,6 +349,9 @@ namespace ticketing_platform.Data.Migrations
 
                     b.HasIndex("BatchId")
                         .HasDatabaseName("ix_tickets_batch_id");
+
+                    b.HasIndex("BookingId")
+                        .HasDatabaseName("ix_tickets_booking_id");
 
                     b.HasIndex("SeatId")
                         .HasDatabaseName("ix_tickets_seat_id");
@@ -538,6 +634,44 @@ namespace ticketing_platform.Data.Migrations
                     b.ToTable("user_roles", (string)null);
                 });
 
+            modelBuilder.Entity("ticketing_platform.Models.Booking", b =>
+                {
+                    b.HasOne("ticketing_platform.Models.Event", "Event")
+                        .WithMany()
+                        .HasForeignKey("EventId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_bookings_events_event_id");
+
+                    b.HasOne("ticketing_platform.Models.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_bookings_users_user_id");
+
+                    b.Navigation("Event");
+                });
+
+            modelBuilder.Entity("ticketing_platform.Models.BookingItem", b =>
+                {
+                    b.HasOne("ticketing_platform.Models.Booking", "Booking")
+                        .WithMany("Items")
+                        .HasForeignKey("BookingId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_booking_items_bookings_booking_id");
+
+                    b.HasOne("ticketing_platform.Models.Ticket", null)
+                        .WithMany()
+                        .HasForeignKey("TicketId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_booking_items_tickets_ticket_id");
+
+                    b.Navigation("Booking");
+                });
+
             modelBuilder.Entity("ticketing_platform.Models.Event", b =>
                 {
                     b.HasOne("ticketing_platform.Models.User", null)
@@ -577,6 +711,12 @@ namespace ticketing_platform.Data.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_tickets_ticket_batches_batch_id");
+
+                    b.HasOne("ticketing_platform.Models.Booking", null)
+                        .WithMany()
+                        .HasForeignKey("BookingId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_tickets_bookings_booking_id");
 
                     b.HasOne("ticketing_platform.Models.Event", "Event")
                         .WithMany()
@@ -669,6 +809,11 @@ namespace ticketing_platform.Data.Migrations
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired()
                         .HasConstraintName("fk_user_roles_users_user_id");
+                });
+
+            modelBuilder.Entity("ticketing_platform.Models.Booking", b =>
+                {
+                    b.Navigation("Items");
                 });
 
             modelBuilder.Entity("ticketing_platform.Models.Venue", b =>
