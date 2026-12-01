@@ -21,9 +21,12 @@ dotnet tool restore                  # dotnet-ef
 dotnet ef database update            # apply migrations
 dotnet run --launch-profile http     # API + Swagger at http://localhost:5158/swagger
 dotnet test                          # tests
+git config core.hooksPath .github/hooks  # enable pre-commit hook (once per clone)
 ```
 
-`appsettings.json` is not committed; copy `appsettings.json.template`.
+The `.github/hooks/pre-commit` hook runs `dotnet format --verify-no-changes`, `dotnet build` and `dotnet test` when staged changes touch C# or project files. Fix formatting with `dotnet format`; skip the hook only in an emergency with `git commit --no-verify`.
+
+`appsettings.json` is not committed; copy `appsettings.json.template`. Agents can't read `appsettings*.json`: `.claude/settings.json` denies it and the PreToolUse hook `.claude/hooks/block-appsettings.cs` (a .NET 10 file-based app, run with `dotnet run --file`) blocks Read/Grep/Glob/Bash calls that name it. Use the template to see the config shape.
 
 ## Skills
 

@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Validates C# code before each commit: formatting, build and tests.
+# Enable once per clone with: git config core.hooksPath .github/hooks
+# Skip in an emergency with: git commit --no-verify
+
+set -euo pipefail
+
+cd "$(git rev-parse --show-toplevel)"
+
+# Only run when staged changes touch C# or project files.
+if ! git diff --cached --name-only --diff-filter=ACMR | grep -qE '\.(cs|csproj|slnx|props|targets|editorconfig)$|(^|/)\.editorconfig$'; then
+  exit 0
+fi
+
+SOLUTION="ticketing-platform.slnx"
+
+step() { printf '\n\033[1;34m==> %s\033[0m\n' "$1"; }
+fail() { printf '\n\033[1;31mpre-commit: %s\033[0m\n' "$1" >&2; exit 1; }
+
+step "dotnet format (verify)"
+dotnet format "$SOLUTION" --verify-no-changes \
+  || fail "formatting issues found. Run 'dotnet format' and stage the changes."
+
+step "dotnet build"
+dotnet build "$SOLUTION" --nologo -v quiet \
+  || fail "build failed."
+
+step "dotnet test"
+dotnet test "$SOLUTION" --no-build --nologo -v quiet \
+  || fail "tests failed."
+
+printf '\n\033[1;32mpre-commit: all checks passed.\033[0m\n'

@@ -1,0 +1,22 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(./appsettings.json)",
+      "Read(./appsettings.*.json)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Read|Grep|Glob|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "dotnet run --file \"${CLAUDE_PROJECT_DIR}/.claude/hooks/block-appsettings.cs\"",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}
