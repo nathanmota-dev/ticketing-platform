@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Diagnostics.Metrics.Testing;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using ticketing_platform.Common;
@@ -8,6 +9,7 @@ using ticketing_platform.DTOs;
 using ticketing_platform.Models;
 using ticketing_platform.Repositories;
 using ticketing_platform.Services;
+using ticketing_platform.Services.Locking;
 using ticketing_platform.Services.Payments;
 using ticketing_platform.Services.Security;
 using TicketingPlatform.Tests.Common;
@@ -16,9 +18,12 @@ namespace TicketingPlatform.Tests.Integration;
 
 /// <summary>
 /// The reserve against a real PostgreSQL: many users at the same time never get the same ticket, and a hold that ran
-/// out is taken by the next user. Each simulated user has its own DbContext, like separate requests.
+/// out is taken by the next user. Each simulated user has its own DbContext, like separate requests. Most tests run
+/// with the Redis lock down (<see cref="DatabaseOnlyLock"/>), so the database alone decides; the last one adds a real
+/// Redis in front.
 /// </summary>
-public class BookingConcurrencyTests(PostgresFixture db) : IClassFixture<PostgresFixture>
+public class BookingConcurrencyTests(PostgresFixture db, RedisFixture redis)
+    : IClassFixture<PostgresFixture>, IClassFixture<RedisFixture>
 {
     private static readonly DateTime StartNow = new(2026, 12, 1, 12, 0, 0, DateTimeKind.Utc);
 
@@ -82,7 +87,16 @@ public class BookingConcurrencyTests(PostgresFixture db) : IClassFixture<Postgre
             ev.Id, seatTicketId, pista.Id, users.Skip(1).Select(u => new CurrentUser(u.Id, IsAdmin: false)).ToList());
     }
 
-    private BookingService CreateService(AppDbContext context)
+    /// <summary>The Redis lock answering as if Redis were down: every reserve falls back to the database.</summary>
+    private sealed class DatabaseOnlyLock : ITicketLockService
+    {
+        public Task<TicketLockResult> TryAcquireAsync(IReadOnlyCollection<Guid> ticketIds, TicketLockOwner booking, TimeSpan ttl) =>
+            Task.FromResult(TicketLockResult.Unavailable);
+
+        public Task ReleaseAsync(IReadOnlyCollection<Guid> ticketIds, TicketLockOwner booking) => Task.CompletedTask;
+    }
+
+    private BookingService CreateService(AppDbContext context, ITicketLockService? ticketLock = null)
     {
         var time = new Mock<TimeProvider>();
         time.Setup(t => t.GetUtcNow()).Returns(() => new DateTimeOffset(_now));
@@ -93,6 +107,7 @@ public class BookingConcurrencyTests(PostgresFixture db) : IClassFixture<Postgre
             new VenueRepository(context),
             new TicketRepository(context),
             new FakePaymentService(),
+            ticketLock ?? new DatabaseOnlyLock(),
             time.Object,
             Metrics,
             NullLogger<BookingService>.Instance);
@@ -100,14 +115,14 @@ public class BookingConcurrencyTests(PostgresFixture db) : IClassFixture<Postgre
 
     /// <summary>Runs one reserve per user, all released at the same moment on separate threads and contexts.</summary>
     private async Task<ServiceResult<BookingResponse>[]> ReserveAtOnceAsync(
-        IReadOnlyList<CurrentUser> users, Func<CreateBookingRequest> request)
+        IReadOnlyList<CurrentUser> users, Func<CreateBookingRequest> request, ITicketLockService? ticketLock = null)
     {
         var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         var attempts = users.Select(user => Task.Run(async () =>
         {
             await using var context = db.CreateContext();
-            var service = CreateService(context);
+            var service = CreateService(context, ticketLock);
             await start.Task;
             return await service.ReserveAsync(user, request());
         })).ToList();
@@ -238,5 +253,34 @@ public class BookingConcurrencyTests(PostgresFixture db) : IClassFixture<Postgre
 
         // The cancelled booking keeps its items as history.
         Assert.Equal(3, await context.BookingItems.CountAsync(i => i.BookingId == reserved.Data.Id));
+    }
+
+    [DockerFact]
+    public async Task ManyUsers_ReserveTheSameSeat_WithTheRedisLock_OnlyOneReachesTheDatabase()
+    {
+        var scenario = await SeedAsync(buyers: 20);
+        using var meterFactory = new TestMeterFactory();
+        var ticketLock = new RedisTicketLockService(
+            redis.Connection, new TicketingMetrics(meterFactory), NullLogger<RedisTicketLockService>.Instance);
+        using var lockConflicts = new MetricCollector<long>(meterFactory, TicketingMetrics.MeterName, "ticketing.ticket_lock.conflicts");
+
+        var results = await ReserveAtOnceAsync(
+            scenario.Buyers,
+            () => new CreateBookingRequest { EventId = scenario.EventId, TicketIds = [scenario.SeatTicketId] },
+            ticketLock);
+
+        var winner = Assert.Single(results, r => r.IsSuccess);
+        Assert.All(results.Where(r => !r.IsSuccess), r => Assert.Equal(ErrorCode.TicketsUnavailable, r.Error));
+
+        // Every loser was refused by Redis, before the database.
+        Assert.Equal(19, lockConflicts.GetMeasurementSnapshot().Sum(m => m.Value));
+
+        // The lock stays with the winner's booking for the hold.
+        var owner = (string?)await redis.Connection.GetDatabase().StringGetAsync(RedisTicketLockService.KeyFor(scenario.SeatTicketId));
+        Assert.EndsWith($":{winner.Data!.Id}", owner);
+
+        await using var context = db.CreateContext();
+        var ticket = await context.Tickets.SingleAsync(t => t.Id == scenario.SeatTicketId);
+        Assert.Equal(winner.Data.Id, ticket.BookingId);
     }
 }

@@ -8,6 +8,7 @@ using ticketing_platform.DTOs;
 using ticketing_platform.Models;
 using ticketing_platform.Repositories;
 using ticketing_platform.Services;
+using ticketing_platform.Services.Locking;
 using ticketing_platform.Services.Payments;
 using ticketing_platform.Services.Security;
 using TicketingPlatform.Tests.Common;
@@ -30,6 +31,7 @@ public class BookingServiceTests : IDisposable
     private readonly Mock<IVenueRepository> _venues = new();
     private readonly Mock<ITicketRepository> _tickets = new();
     private readonly Mock<IPaymentService> _payments = new();
+    private readonly Mock<ITicketLockService> _ticketLock = new();
     private readonly Mock<IDbContextTransaction> _transaction = new();
     private readonly TestMeterFactory _meterFactory = new();
     private readonly BookingService _service;
@@ -82,9 +84,12 @@ public class BookingServiceTests : IDisposable
                 new TicketBatchStock(_batch2, _cadeira.Id, 2, 400m, 3, 3)
             ]);
 
+        // The lock in Redis lets every reserve through unless a test says otherwise.
+        GivenLock(TicketLockResult.Acquired);
+
         _service = new BookingService(
-            _bookings.Object, _events.Object, _venues.Object, _tickets.Object, _payments.Object, time.Object,
-            new TicketingMetrics(_meterFactory), NullLogger<BookingService>.Instance);
+            _bookings.Object, _events.Object, _venues.Object, _tickets.Object, _payments.Object, _ticketLock.Object,
+            time.Object, new TicketingMetrics(_meterFactory), NullLogger<BookingService>.Instance);
     }
 
     public void Dispose() => _meterFactory.Dispose();
@@ -162,6 +167,20 @@ public class BookingServiceTests : IDisposable
     {
         PaymentDetails = new PaymentDetailsRequest { CardNumber = "4242424242424242", HolderName = "Maria Silva" }
     };
+
+    private void GivenLock(TicketLockResult result) =>
+        _ticketLock
+            .Setup(l => l.TryAcquireAsync(It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<TicketLockOwner>(), It.IsAny<TimeSpan>()))
+            .ReturnsAsync(result);
+
+    private void VerifyLockReleased(Times times) =>
+        _ticketLock.Verify(l => l.ReleaseAsync(It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<TicketLockOwner>()), times);
+
+    /// <summary>The booking's tickets were unlocked in Redis, by the booking that holds them.</summary>
+    private void VerifyLockReleased(Booking booking) =>
+        _ticketLock.Verify(l => l.ReleaseAsync(
+            It.Is<IReadOnlyCollection<Guid>>(ids => ids.SequenceEqual(booking.Items.Select(i => i.TicketId))),
+            new TicketLockOwner(booking.UserId, booking.Id)), Times.Once);
 
     private void VerifyNoBookingCreated()
     {
@@ -356,6 +375,98 @@ public class BookingServiceTests : IDisposable
         Assert.Equal(1, Total(conflicts));
     }
 
+    // ---- Reserve: ticket lock ----
+
+    [Fact]
+    public async Task Reserve_LocksTheSeatsForTheHold_AndKeepsTheLock()
+    {
+        var ev = GivenEvent();
+        var seat = GivenSeatTicket(ev);
+        GivenCandidates(seat);
+        GivenSeatsHeld(1);
+        Booking? added = null;
+        _bookings.Setup(b => b.Add(It.IsAny<Booking>())).Callback<Booking>(b => added = b);
+
+        var result = await _service.ReserveAsync(Buyer, Request(ev, [seat.TicketId]));
+
+        Assert.True(result.IsSuccess);
+        _ticketLock.Verify(l => l.TryAcquireAsync(
+            It.Is<IReadOnlyCollection<Guid>>(ids => ids.SequenceEqual(new[] { seat.TicketId })),
+            new TicketLockOwner(Buyer.UserId, added!.Id),
+            TimeSpan.FromMinutes(10)), Times.Once);
+        VerifyLockReleased(Times.Never());
+    }
+
+    [Fact]
+    public async Task Reserve_FailsWithTicketsUnavailable_WithoutTouchingTheDatabase_WhenASeatIsLocked()
+    {
+        var ev = GivenEvent();
+        GivenLock(TicketLockResult.Taken);
+        using var conflicts = Counter("ticketing.bookings.reserve_conflicts");
+
+        var result = await _service.ReserveAsync(Buyer, Request(ev, [Guid.NewGuid()]));
+
+        Assert.Equal(ErrorCode.TicketsUnavailable, result.Error);
+        _events.Verify(e => e.GetByIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+        VerifyNoBookingCreated();
+        VerifyLockReleased(Times.Never());
+        Assert.Equal(1, Total(conflicts));
+    }
+
+    [Fact]
+    public async Task Reserve_ReleasesTheLock_WhenTheDatabaseRefusesASeat()
+    {
+        var ev = GivenEvent();
+        var seat = GivenSeatTicket(ev);
+        GivenCandidates(seat);
+        GivenSeatsHeld(0);
+
+        var result = await _service.ReserveAsync(Buyer, Request(ev, [seat.TicketId]));
+
+        Assert.Equal(ErrorCode.TicketsUnavailable, result.Error);
+        VerifyLockReleased(Times.Once());
+    }
+
+    [Fact]
+    public async Task Reserve_ReleasesTheLock_WhenTheRequestIsInvalid()
+    {
+        var result = await _service.ReserveAsync(Buyer, new CreateBookingRequest { EventId = Guid.NewGuid(), TicketIds = [Guid.NewGuid()] });
+
+        Assert.Equal(ErrorCode.EventNotFound, result.Error);
+        VerifyLockReleased(Times.Once());
+    }
+
+    [Fact]
+    public async Task Reserve_DoesNotLock_GeneralAdmission()
+    {
+        var ev = GivenEvent();
+        GivenGeneralAdmissionHeld(2);
+
+        var result = await _service.ReserveAsync(Buyer, Request(ev, null, Pista(2)));
+
+        Assert.True(result.IsSuccess);
+        _ticketLock.Verify(
+            l => l.TryAcquireAsync(It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<TicketLockOwner>(), It.IsAny<TimeSpan>()),
+            Times.Never);
+    }
+
+    [Fact]
+    public async Task Reserve_FallsBackToTheDatabase_WhenTheLockIsUnavailable()
+    {
+        var ev = GivenEvent();
+        var seat = GivenSeatTicket(ev);
+        GivenCandidates(seat);
+        GivenSeatsHeld(0);
+        GivenLock(TicketLockResult.Unavailable);
+
+        var result = await _service.ReserveAsync(Buyer, Request(ev, [seat.TicketId]));
+
+        // The database decided, and there's no lock of ours to release.
+        Assert.Equal(ErrorCode.TicketsUnavailable, result.Error);
+        _bookings.Verify(b => b.BeginTransactionAsync(It.IsAny<CancellationToken>()), Times.Once);
+        VerifyLockReleased(Times.Never());
+    }
+
     // ---- Confirm ----
 
     [Fact]
@@ -372,6 +483,7 @@ public class BookingServiceTests : IDisposable
         Assert.Equal("fake_123", booking.PaymentReference);
         _payments.Verify(p => p.ChargeAsync(booking.Id, 550m, It.IsAny<PaymentDetails>(), It.IsAny<CancellationToken>()), Times.Once);
         _transaction.Verify(t => t.CommitAsync(It.IsAny<CancellationToken>()), Times.Once);
+        VerifyLockReleased(booking);
         Assert.Equal(1, Total(confirmed));
     }
 
@@ -466,6 +578,7 @@ public class BookingServiceTests : IDisposable
         Assert.Equal(BookingStatus.Pending, booking.Status);
         _bookings.Verify(b => b.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
         _transaction.Verify(t => t.CommitAsync(It.IsAny<CancellationToken>()), Times.Never);
+        VerifyLockReleased(Times.Never());
         Assert.Equal(1, Total(declined));
         Assert.Equal(0, Total(confirmed));
     }
@@ -483,6 +596,7 @@ public class BookingServiceTests : IDisposable
         Assert.Equal(BookingStatus.Cancelled, result.Data!.Status);
         _bookings.Verify(b => b.ReleaseTicketsAsync(booking.Id, It.IsAny<CancellationToken>()), Times.Once);
         _transaction.Verify(t => t.CommitAsync(It.IsAny<CancellationToken>()), Times.Once);
+        VerifyLockReleased(booking);
         Assert.Equal(1, Total(cancelled));
     }
 
@@ -530,6 +644,7 @@ public class BookingServiceTests : IDisposable
 
         Assert.Equal(BookingStatus.Expired, result.Data!.Status);
         _bookings.Verify(b => b.ReleaseTicketsAsync(booking.Id, It.IsAny<CancellationToken>()), Times.Once);
+        VerifyLockReleased(booking);
     }
 
     [Fact]

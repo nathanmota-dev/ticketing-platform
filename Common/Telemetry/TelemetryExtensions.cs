@@ -15,7 +15,7 @@ public static class TelemetryExtensions
     /// <summary>
     /// Traces, metrics and logs through the OpenTelemetry SDK, sent by OTLP to the Collector in docker-compose
     /// (<c>OTEL_EXPORTER_OTLP_ENDPOINT</c>, default <c>http://localhost:4317</c>). When the Collector is down the
-    /// exporter drops the data and the API keeps working.</c>.
+    /// exporter drops the data and the API keeps working.
     /// </summary>
     public static WebApplicationBuilder AddTelemetry(this WebApplicationBuilder builder)
     {
@@ -30,7 +30,9 @@ public static class TelemetryExtensions
                     options.Filter = context => !context.Request.Path.StartsWithSegments("/api/health"))
                 .AddHttpClientInstrumentation()
                 // One span per query, with the SQL text (parameters as $1, never their values).
-                .AddNpgsql())
+                .AddNpgsql()
+                // One span per Redis command (the ticket lock scripts), using the IConnectionMultiplexer from DI.
+                .AddRedisInstrumentation())
             .WithMetrics(metrics => metrics
                 .AddAspNetCoreInstrumentation()
                 .AddHttpClientInstrumentation()

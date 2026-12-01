@@ -12,6 +12,7 @@ using ticketing_platform.DTOs;
 using ticketing_platform.Models;
 using ticketing_platform.Repositories;
 using ticketing_platform.Services;
+using ticketing_platform.Services.Locking;
 using ticketing_platform.Services.Payments;
 using ticketing_platform.Services.Security;
 
@@ -49,6 +50,9 @@ builder.Services.AddScoped<ITicketRepository, TicketRepository>();
 builder.Services.AddScoped<ITicketService, TicketService>();
 builder.Services.AddScoped<IBookingRepository, BookingRepository>();
 builder.Services.AddScoped<IBookingService, BookingService>();
+
+// Ticket lock in Redis, in front of the database; fails open to PostgreSQL. See Docs/eventos-e-reservas.md.
+builder.Services.AddTicketLock(builder.Configuration);
 // Fake for now: approves every charge. Stripe later.
 builder.Services.AddSingleton<IPaymentService, FakePaymentService>();
 builder.Services.AddSingleton(TimeProvider.System);

@@ -6,6 +6,10 @@
     "Username": "ticketing",
     "Password": "change-me"
   },
+  "Redis": {
+    "Host": "localhost",
+    "Port": 6379
+  },
   "Auth": {
     "SessionLifetime": "3.00:00:00"
   },

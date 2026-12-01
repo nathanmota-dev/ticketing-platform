@@ -15,7 +15,8 @@ public interface IBookingService
     /// <summary>
     /// Creates a pending booking holding the requested tickets until 10 minutes from now: the seats by ticket id, and
     /// general admission tickets by quantity from the section's batch on sale. All or nothing: if any ticket isn't
-    /// free, nothing is reserved. Fails with <see cref="ErrorCode.EventNotFound"/>,
+    /// free, nothing is reserved. The seats are first locked in Redis (<see cref="Locking.ITicketLockService"/>), so a
+    /// user who loses the race for a seat is refused before the database; PostgreSQL still has the final say. Fails with <see cref="ErrorCode.EventNotFound"/>,
     /// <see cref="ErrorCode.InvalidEventStatus"/>, <see cref="ErrorCode.EventAlreadyStarted"/>,
     /// <see cref="ErrorCode.InvalidTickets"/> or <see cref="ErrorCode.TicketsUnavailable"/>.
     /// </summary>
