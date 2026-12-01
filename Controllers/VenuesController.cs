@@ -109,7 +109,8 @@ public sealed class VenuesController(IVenueService venueService) : ApiController
     }
 
     /// <summary>
-    /// Deletes a venue. The row is kept (soft delete) and its sections and seats stop being returned.
+    /// Deletes a venue. The row is kept (soft delete) and its sections, seats and past events stop being returned.
+    /// A venue with upcoming events can't be deleted.
     /// </summary>
     /// <param name="id">Venue id.</param>
     /// <param name="cancellationToken"></param>
@@ -117,12 +118,14 @@ public sealed class VenuesController(IVenueService venueService) : ApiController
     /// <response code="401">Not logged in (<c>Unauthorized</c>).</response>
     /// <response code="403">Not an admin, or an organizer who didn't create the venue (<c>Forbidden</c>).</response>
     /// <response code="404">No venue with this id (<c>VenueNotFound</c>).</response>
+    /// <response code="409">The venue has events that haven't started and aren't cancelled (<c>VenueHasUpcomingEvents</c>).</response>
     [HttpDelete("{id:guid}")]
     [Authorize(Policy = AuthorizationPolicies.AdminOrOrganizer)]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType<ErrorResponse>(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType<ErrorResponse>(StatusCodes.Status403Forbidden)]
     [ProducesResponseType<ErrorResponse>(StatusCodes.Status404NotFound)]
+    [ProducesResponseType<ErrorResponse>(StatusCodes.Status409Conflict)]
     public async Task<IActionResult> Delete(Guid id, CancellationToken cancellationToken)
     {
         if (SessionClaims.GetCurrentUser(User) is not { } caller)

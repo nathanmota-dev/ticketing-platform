@@ -36,6 +36,9 @@ O `Program.cs` registra uma **fallback policy** que exige user logado. Toda rota
 | `GET /api/venues`, `GET /api/venues/{id}` | qualquer um |
 | `POST /api/venues` | `admin` ou `organizer` |
 | `PUT/DELETE /api/venues/{id}`, `POST /api/venues/{id}/sections`, `PUT/DELETE /api/venues/{id}/sections/{sectionId}` | `admin`, ou o `organizer` que cadastrou o local |
+| `GET /api/events`, `GET /api/events/{id}` | qualquer um (um `draft` só aparece para o dono e o `admin`) |
+| `POST /api/events`, `GET /api/events/mine` | `admin` ou `organizer` |
+| `PUT/DELETE /api/events/{id}`, `POST /api/events/{id}/publish`, `POST /api/events/{id}/cancel` | `admin`, ou o `organizer` que criou o evento |
 
 ## Quem pode dar cada role
 

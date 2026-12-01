@@ -1,6 +1,6 @@
 # Eventos, ingressos e reservas (proposta)
 
-> Proposta para a fase de CRUD. **Venue já está implementado** (locais, setores e assentos). O resto ainda é proposta. As decisões em aberto estão em **Pendências**.
+> Proposta para a fase de CRUD. **Venue** (locais, setores e assentos) e **Event** já estão implementados. O resto ainda é proposta. As decisões em aberto estão em **Pendências**.
 
 ## Resumo
 
@@ -191,10 +191,29 @@ Outros limites:
 ### `events`
 
 - **`organizer_id`**: quem criou. O organizer só edita os próprios eventos. O admin edita todos.
+- **`category`**: texto livre (até 50 caracteres). O front mostra um select com as categorias comuns (show, sport, theater...), mas o cliente pode digitar outra. A API grava com `trim` e o filtro não diferencia maiúsculas, então "Show" e "show" caem juntos.
+- **`starts_at`** tem que estar no futuro no POST e no PUT. O **`ends_at`** é opcional e, se vier, fica depois do `starts_at`. As datas vão com fuso (`Z` ou `-03:00`) e voltam em UTC.
 - **`status`**:
-  - `draft`: o organizer está montando. Não aparece na listagem pública e não vende.
+  - `draft`: o organizer está montando. Não aparece na listagem pública e não vende. O `GET /api/events/{id}` de um draft dá `404` para quem não é o dono nem admin, para não mostrar que ele existe.
   - `published`: aparece e vende.
-  - `cancelled`: não vende mais. É o que se faz com evento que já vendeu, em vez de apagar.
+  - `cancelled`: não vende mais. É o que se faz com evento que já vendeu, em vez de apagar. Continua público no `GET /{id}`, para quem comprou ver que foi cancelado.
+
+**O que cada status permite** (fora disso, `409 InvalidEventStatus`):
+
+| Ação | `draft` | `published` | `cancelled` |
+|---|---|---|---|
+| `PUT` (inclusive trocar o local) | sim | sim | não |
+| `DELETE` (soft delete) | sim | não, cancela | não |
+| `publish` | sim (se ainda não começou, senão `409 EventAlreadyStarted`) | não | não |
+| `cancel` | sim | sim | não |
+
+O evento publicado sai de cena pelo `cancel`, nunca pelo `DELETE`. Assim, quando os ingressos entrarem, a regra "evento com ingresso vendido não é apagado" já vale sem checagem extra.
+
+**Listagem pública** (`GET /api/events`): só `published`, ordenada por `starts_at`. Os filtros são `search` (nome, parcial), `city` (cidade do local, exata), `category` (exata) e o intervalo `from`/`to` em `starts_at`. Sem `from`, a lista começa em agora, então só aparecem eventos que ainda não começaram. O intervalo evita ter que decidir em que fuso um "dia" começa.
+
+**Meus eventos** (`GET /api/events/mine`): os eventos do caller em qualquer status, com o filtro opcional `status`. É onde o organizer acha os rascunhos.
+
+**Local apagado:** o local com evento futuro não cancelado não pode ser apagado (`409 VenueHasUpcomingEvents`). Os eventos passados de um local apagado somem junto, como os setores.
 
 ### `tickets`
 
@@ -275,8 +294,8 @@ sequenceDiagram
 | `GET /api/venues` (filtros `search` e `city`, paginado), `GET /api/venues/{id}` (com setores e fileiras) | qualquer um |
 | `POST /api/venues` (local + setores) | organizer, admin |
 | `PUT/DELETE /api/venues/{id}`, `POST /api/venues/{id}/sections`, `PUT/DELETE /api/venues/{id}/sections/{sectionId}` | organizer dono, admin |
-| `GET /api/events` (só `published`, paginado, filtros `city`, `date`, `category`), `GET /api/events/{id}` | qualquer um |
-| `POST /api/events` | organizer, admin |
+| `GET /api/events` (só `published`, paginado, filtros `search`, `city`, `category`, `from`, `to`), `GET /api/events/{id}` (draft só para o dono e o admin) | qualquer um |
+| `POST /api/events`, `GET /api/events/mine` (eventos do caller, todos os status) | organizer, admin |
 | `PUT/DELETE /api/events/{id}`, `POST /api/events/{id}/publish`, `POST /api/events/{id}/cancel` | organizer dono, admin |
 | `POST /api/events/{id}/tickets` (gera em lote, preço por setor) | organizer dono, admin |
 | `GET /api/events/{id}/tickets` (disponibilidade por setor e assento) | qualquer um |
@@ -290,7 +309,7 @@ sequenceDiagram
 ## Regras
 
 - **Evento com ingresso vendido não é apagado**, só cancelado.
-- **Local com evento futuro não é apagado.** (entra no PR de Event)
+- **Local com evento futuro não é apagado** (`409 VenueHasUpcomingEvents`).
 - Depois de gerar os ingressos, o evento **não troca de local**, e setores e assentos usados não podem ser editados nem removidos. (entra no PR de Tickets)
 - Gerar ingressos de novo para o mesmo evento é bloqueado (ou só gera os setores que faltam; ver Pendências).
 - Não dá para reservar ingresso de evento que não está `published` ou que já começou.
@@ -299,7 +318,7 @@ sequenceDiagram
 ## Ordem de implementação
 
 1. ~~**Venue**~~ (com setores e assentos): feito.
-2. **Event**: status, organizer dono, listagem pública paginada.
+2. ~~**Event**~~ (status, organizer dono, listagem pública paginada): feito.
 3. **Tickets**: geração em lote e disponibilidade.
 4. **Booking**: reserve, confirm com pagamento fake, cancel, minhas compras e teste de concorrência.
 
@@ -309,6 +328,9 @@ sequenceDiagram
 - **Assento é opcional.** Setor de pista não tem linhas em `seats`.
 - **Admin e organizer cadastram local.** O organizer só mexe nos locais que cadastrou. Locais duplicados entre organizers são aceitos por enquanto.
 - **Assentos por fileira + quantidade**, numerados a partir de 1. Numeração como "12A" fica de fora.
+- **Categoria do evento é texto livre.** O front sugere as comuns num select e aceita outra. Se precisar, um `GET /api/events/categories` com as categorias distintas dos eventos publicados alimenta esse select.
+- **Filtro de data por intervalo `from`/`to`**, não por dia, e o padrão é só eventos futuros.
+- **Só draft é apagado.** O evento publicado é cancelado.
 
 ## Pendências
 

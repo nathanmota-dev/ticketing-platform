@@ -6,7 +6,11 @@ using ticketing_platform.Services.Security;
 
 namespace ticketing_platform.Services;
 
-public sealed class VenueService(IVenueRepository venueRepository, ILogger<VenueService> logger) : IVenueService
+public sealed class VenueService(
+    IVenueRepository venueRepository,
+    IEventRepository eventRepository,
+    TimeProvider timeProvider,
+    ILogger<VenueService> logger) : IVenueService
 {
     public async Task<ServiceResult<VenueResponse>> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
     {
@@ -95,7 +99,11 @@ public sealed class VenueService(IVenueRepository venueRepository, ILogger<Venue
             return ServiceResult.Failure(error!.Value);
         }
 
-        // TODO(events): refuse when the venue has upcoming events.
+        if (await eventRepository.HasUpcomingEventsAsync(venue.Id, timeProvider.GetUtcNow().UtcDateTime, cancellationToken))
+        {
+            return ServiceResult.Failure(ErrorCode.VenueHasUpcomingEvents);
+        }
+
         venue.IsDeleted = true;
         await venueRepository.SaveChangesAsync(cancellationToken);
 

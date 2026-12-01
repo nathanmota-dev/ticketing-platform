@@ -23,6 +23,11 @@ public static class ErrorCatalog
         [ErrorCode.VenueSectionNotFound] = new(StatusCodes.Status404NotFound, "Venue section not found."),
         [ErrorCode.SectionNameInUse] = new(StatusCodes.Status409Conflict, "Another section of this venue already uses this name."),
         [ErrorCode.LastVenueSection] = new(StatusCodes.Status409Conflict, "A venue needs at least one section."),
+        [ErrorCode.VenueHasUpcomingEvents] = new(StatusCodes.Status409Conflict, "The venue has upcoming events."),
+        [ErrorCode.EventNotFound] = new(StatusCodes.Status404NotFound, "Event not found."),
+        [ErrorCode.InvalidEventStatus] = new(StatusCodes.Status409Conflict, "The event's status doesn't allow this action."),
+        [ErrorCode.EventAlreadyStarted] = new(StatusCodes.Status409Conflict, "The event has already started."),
+        [ErrorCode.InvalidVenue] = new(StatusCodes.Status400BadRequest, "The venue doesn't exist."),
         [ErrorCode.InternalError] = new(StatusCodes.Status500InternalServerError, "An unexpected error occurred."),
     };
 
