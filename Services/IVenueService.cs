@@ -28,8 +28,9 @@ public interface IVenueService
         Guid id, CurrentUser caller, UpdateVenueRequest request, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Soft deletes a venue. Its sections and seats are hidden with it.
-    /// Fails with <see cref="ErrorCode.VenueNotFound"/> or <see cref="ErrorCode.Forbidden"/>.
+    /// Soft deletes a venue. Its sections, seats and past events are hidden with it. Not allowed while it has
+    /// upcoming events that aren't cancelled. Fails with <see cref="ErrorCode.VenueNotFound"/>,
+    /// <see cref="ErrorCode.Forbidden"/> or <see cref="ErrorCode.VenueHasUpcomingEvents"/>.
     /// </summary>
     Task<ServiceResult> DeleteAsync(Guid id, CurrentUser caller, CancellationToken cancellationToken = default);
 

@@ -22,6 +22,8 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
 
     public DbSet<Seat> Seats => Set<Seat>();
 
+    public DbSet<Event> Events => Set<Event>();
+
     public DbSet<DataProtectionKey> DataProtectionKeys => Set<DataProtectionKey>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -124,6 +126,36 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             seat.HasIndex(s => new { s.SectionId, s.RowLabel, s.Number }).IsUnique();
 
             seat.HasQueryFilter(s => !s.Section.Venue.IsDeleted);
+        });
+
+        modelBuilder.Entity<Event>(ev =>
+        {
+            ev.HasKey(e => e.Id);
+            ev.Property(e => e.Name).HasMaxLength(200);
+            ev.Property(e => e.Description).HasMaxLength(5000);
+            ev.Property(e => e.Category).HasMaxLength(50);
+            ev.Property(e => e.Status).HasConversion<string>().HasMaxLength(20);
+
+            // The public list filters published events by start date.
+            ev.HasIndex(e => new { e.Status, e.StartsAt });
+            ev.HasIndex(e => e.VenueId);
+            ev.HasIndex(e => e.OrganizerId);
+            ev.HasIndex(e => e.Category);
+
+            // Matches the filter on Venue: events of a deleted venue are never returned. A venue with
+            // upcoming events can't be deleted, so this only hides past ones.
+            ev.HasQueryFilter(e => !e.IsDeleted && !e.Venue.IsDeleted);
+
+            // Users and venues are soft deleted, so the rows the event points to never disappear.
+            ev.HasOne<User>()
+                .WithMany()
+                .HasForeignKey(e => e.OrganizerId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            ev.HasOne(e => e.Venue)
+                .WithMany()
+                .HasForeignKey(e => e.VenueId)
+                .OnDelete(DeleteBehavior.Restrict);
         });
     }
 

@@ -48,6 +48,21 @@ public enum ErrorCode
     /// <summary>The section is the only one of the venue, and a venue needs at least one.</summary>
     LastVenueSection = 4003,
 
+    /// <summary>The venue has events that haven't started yet and aren't cancelled, so it can't be deleted.</summary>
+    VenueHasUpcomingEvents = 4004,
+
+    /// <summary>No event exists with the given id, or it's a draft the caller can't see.</summary>
+    EventNotFound = 5000,
+
+    /// <summary>The event's current status doesn't allow the action (e.g. publishing a cancelled event).</summary>
+    InvalidEventStatus = 5001,
+
+    /// <summary>The event has already started, so it can't be published.</summary>
+    EventAlreadyStarted = 5002,
+
+    /// <summary>The venue given for the event doesn't exist.</summary>
+    InvalidVenue = 5003,
+
     /// <summary>An unexpected error happened on the server.</summary>
     InternalError = 9000
 }

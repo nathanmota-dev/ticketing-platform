@@ -22,7 +22,7 @@ public class AuthorizationAttributesTests
         action.GetCustomAttribute<AllowAnonymousAttribute>() is not null;
 
     [Fact]
-    public void OnlyHealthRegisterLoginAndVenueReads_ArePublic()
+    public void OnlyHealthRegisterLoginAndVenueAndEventReads_ArePublic()
     {
         var anonymous = Controllers
             .SelectMany(c => c
@@ -36,6 +36,8 @@ public class AuthorizationAttributesTests
             [
                 $"{nameof(AuthController)}.{nameof(AuthController.Login)}",
                 $"{nameof(AuthController)}.{nameof(AuthController.Register)}",
+                $"{nameof(EventsController)}.{nameof(EventsController.GetById)}",
+                $"{nameof(EventsController)}.{nameof(EventsController.List)}",
                 $"{nameof(HealthController)}.{nameof(HealthController.Get)}",
                 $"{nameof(VenuesController)}.{nameof(VenuesController.GetById)}",
                 $"{nameof(VenuesController)}.{nameof(VenuesController.List)}"
@@ -62,6 +64,21 @@ public class AuthorizationAttributesTests
     public void VenueWrites_NeedAdminOrOrganizer(string action)
     {
         var authorize = typeof(VenuesController).GetMethod(action)!.GetCustomAttribute<AuthorizeAttribute>();
+
+        Assert.NotNull(authorize);
+        Assert.Equal(AuthorizationPolicies.AdminOrOrganizer, authorize.Policy);
+    }
+
+    [Theory]
+    [InlineData(nameof(EventsController.Mine))]
+    [InlineData(nameof(EventsController.Create))]
+    [InlineData(nameof(EventsController.Update))]
+    [InlineData(nameof(EventsController.Delete))]
+    [InlineData(nameof(EventsController.Publish))]
+    [InlineData(nameof(EventsController.Cancel))]
+    public void EventWrites_NeedAdminOrOrganizer(string action)
+    {
+        var authorize = typeof(EventsController).GetMethod(action)!.GetCustomAttribute<AuthorizeAttribute>();
 
         Assert.NotNull(authorize);
         Assert.Equal(AuthorizationPolicies.AdminOrOrganizer, authorize.Policy);

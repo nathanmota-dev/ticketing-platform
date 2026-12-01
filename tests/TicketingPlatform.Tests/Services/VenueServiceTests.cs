@@ -16,7 +16,10 @@ public class VenueServiceTests
     private static readonly CurrentUser OtherOrganizer = new(Guid.NewGuid(), IsAdmin: false);
     private static readonly CurrentUser Admin = new(Guid.NewGuid(), IsAdmin: true);
 
+    private static readonly DateTimeOffset Now = new(2026, 12, 1, 12, 0, 0, TimeSpan.Zero);
+
     private readonly Mock<IVenueRepository> _venues = new();
+    private readonly Mock<IEventRepository> _events = new();
     private readonly VenueService _service;
 
     public VenueServiceTests()
@@ -25,7 +28,10 @@ public class VenueServiceTests
             .Setup(v => v.GetRowSummariesAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync([]);
 
-        _service = new VenueService(_venues.Object, NullLogger<VenueService>.Instance);
+        var time = new Mock<TimeProvider>();
+        time.Setup(t => t.GetUtcNow()).Returns(Now);
+
+        _service = new VenueService(_venues.Object, _events.Object, time.Object, NullLogger<VenueService>.Instance);
     }
 
     private static VenueSection GeneralAdmission(string name = "Pista", int capacity = 1000) => new()
@@ -230,6 +236,22 @@ public class VenueServiceTests
         var result = await _service.DeleteAsync(venue.Id, OtherOrganizer);
 
         Assert.Equal(ErrorCode.Forbidden, result.Error);
+        Assert.False(venue.IsDeleted);
+        _venues.Verify(v => v.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Delete_FailsWithVenueHasUpcomingEvents_AndDoesNotSave()
+    {
+        var venue = ExistingVenue();
+        GivenVenue(venue);
+        _events
+            .Setup(e => e.HasUpcomingEventsAsync(venue.Id, Now.UtcDateTime, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+
+        var result = await _service.DeleteAsync(venue.Id, Owner);
+
+        Assert.Equal(ErrorCode.VenueHasUpcomingEvents, result.Error);
         Assert.False(venue.IsDeleted);
         _venues.Verify(v => v.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
     }
