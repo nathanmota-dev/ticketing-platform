@@ -1,4 +1,5 @@
 using ticketing_platform.Common;
+using ticketing_platform.Common.Telemetry;
 using ticketing_platform.DTOs;
 using ticketing_platform.Models;
 using ticketing_platform.Repositories;
@@ -14,6 +15,7 @@ public sealed class BookingService(
     ITicketRepository ticketRepository,
     IPaymentService paymentService,
     TimeProvider timeProvider,
+    TicketingMetrics metrics,
     ILogger<BookingService> logger) : IBookingService
 {
     public async Task<ServiceResult<BookingResponse>> ReserveAsync(
@@ -75,6 +77,7 @@ public sealed class BookingService(
 
             if (held != request.TicketIds.Count)
             {
+                metrics.ReserveConflict();
                 return Fail(ErrorCode.TicketsUnavailable);
             }
         }
@@ -86,6 +89,7 @@ public sealed class BookingService(
 
             if (held != item.Quantity)
             {
+                metrics.ReserveConflict();
                 return Fail(ErrorCode.TicketsUnavailable);
             }
         }
@@ -95,6 +99,7 @@ public sealed class BookingService(
         await bookingRepository.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
 
+        metrics.BookingReserved(count);
         logger.LogInformation(
             "Booking {BookingId} reserved {TicketCount} tickets of event {EventId} for user {UserId}",
             booking.Id, count, ev.Id, caller.UserId);
@@ -144,6 +149,7 @@ public sealed class BookingService(
 
         if (!payment.Approved)
         {
+            metrics.PaymentDeclined();
             logger.LogInformation("Payment declined for booking {BookingId}", booking.Id);
             return Fail(ErrorCode.PaymentDeclined);
         }
@@ -154,6 +160,7 @@ public sealed class BookingService(
         await bookingRepository.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
 
+        metrics.BookingConfirmed();
         logger.LogInformation("Booking {BookingId} confirmed by user {UserId}", booking.Id, caller.UserId);
 
         return await ToResponseAsync(booking, cancellationToken);
@@ -182,6 +189,7 @@ public sealed class BookingService(
 
         await ReleaseAsync(booking, BookingStatus.Cancelled, cancellationToken);
 
+        metrics.BookingCancelled();
         logger.LogInformation("Booking {BookingId} cancelled by user {UserId}", booking.Id, caller.UserId);
 
         return await ToResponseAsync(booking, cancellationToken);
@@ -263,6 +271,7 @@ public sealed class BookingService(
         }
 
         await ReleaseAsync(booking, BookingStatus.Expired, cancellationToken);
+        metrics.BookingExpired();
         logger.LogInformation("Booking {BookingId} expired", booking.Id);
         return true;
     }

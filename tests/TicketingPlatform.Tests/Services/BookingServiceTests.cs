@@ -1,13 +1,16 @@
 using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.Extensions.Diagnostics.Metrics.Testing;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using ticketing_platform.Common;
+using ticketing_platform.Common.Telemetry;
 using ticketing_platform.DTOs;
 using ticketing_platform.Models;
 using ticketing_platform.Repositories;
 using ticketing_platform.Services;
 using ticketing_platform.Services.Payments;
 using ticketing_platform.Services.Security;
+using TicketingPlatform.Tests.Common;
 
 namespace TicketingPlatform.Tests.Services;
 
@@ -15,7 +18,7 @@ namespace TicketingPlatform.Tests.Services;
 /// Business rules of the purchase. The conditional updates themselves (two users, one ticket) run against a real
 /// PostgreSQL in Integration/BookingConcurrencyTests.
 /// </summary>
-public class BookingServiceTests
+public class BookingServiceTests : IDisposable
 {
     private static readonly DateTimeOffset Now = new(2026, 12, 1, 12, 0, 0, TimeSpan.Zero);
     private static readonly CurrentUser Buyer = new(Guid.NewGuid(), IsAdmin: false);
@@ -28,6 +31,7 @@ public class BookingServiceTests
     private readonly Mock<ITicketRepository> _tickets = new();
     private readonly Mock<IPaymentService> _payments = new();
     private readonly Mock<IDbContextTransaction> _transaction = new();
+    private readonly TestMeterFactory _meterFactory = new();
     private readonly BookingService _service;
 
     private readonly VenueSection _pista = new() { Name = "Pista", Type = VenueSectionType.GeneralAdmission, Capacity = 100 };
@@ -80,8 +84,15 @@ public class BookingServiceTests
 
         _service = new BookingService(
             _bookings.Object, _events.Object, _venues.Object, _tickets.Object, _payments.Object, time.Object,
-            NullLogger<BookingService>.Instance);
+            new TicketingMetrics(_meterFactory), NullLogger<BookingService>.Instance);
     }
+
+    public void Dispose() => _meterFactory.Dispose();
+
+    /// <summary>Records a <see cref="TicketingMetrics"/> counter from now on. Create it before acting.</summary>
+    private MetricCollector<long> Counter(string name) => new(_meterFactory, TicketingMetrics.MeterName, name);
+
+    private static long Total(MetricCollector<long> counter) => counter.GetMeasurementSnapshot().Sum(m => m.Value);
 
     private Event GivenEvent(EventStatus status = EventStatus.Published, DateTime? startsAt = null)
     {
@@ -170,6 +181,8 @@ public class BookingServiceTests
         GivenGeneralAdmissionHeld(1);
         Booking? added = null;
         _bookings.Setup(b => b.Add(It.IsAny<Booking>())).Callback<Booking>(b => added = b);
+        using var reserved = Counter("ticketing.bookings.reserved");
+        using var ticketsReserved = Counter("ticketing.bookings.tickets_reserved");
 
         var result = await _service.ReserveAsync(Buyer, Request(ev, [seat.TicketId], Pista(1)));
 
@@ -181,6 +194,8 @@ public class BookingServiceTests
         Assert.Equal(550m, result.Data.TotalAmount);
         _bookings.Verify(b => b.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Exactly(2));
         _transaction.Verify(t => t.CommitAsync(It.IsAny<CancellationToken>()), Times.Once);
+        Assert.Equal(1, Total(reserved));
+        Assert.Equal(2, Total(ticketsReserved));
     }
 
     [Fact]
@@ -315,12 +330,16 @@ public class BookingServiceTests
         var seats = new[] { GivenSeatTicket(ev), GivenSeatTicket(ev) };
         GivenCandidates(seats);
         GivenSeatsHeld(1);
+        using var conflicts = Counter("ticketing.bookings.reserve_conflicts");
+        using var reserved = Counter("ticketing.bookings.reserved");
 
         var result = await _service.ReserveAsync(Buyer, Request(ev, seats.Select(s => s.TicketId)));
 
         Assert.Equal(ErrorCode.TicketsUnavailable, result.Error);
         _transaction.Verify(t => t.CommitAsync(It.IsAny<CancellationToken>()), Times.Never);
         _bookings.Verify(b => b.InsertItemsAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+        Assert.Equal(1, Total(conflicts));
+        Assert.Equal(0, Total(reserved));
     }
 
     [Fact]
@@ -328,11 +347,13 @@ public class BookingServiceTests
     {
         var ev = GivenEvent();
         GivenGeneralAdmissionHeld(1);
+        using var conflicts = Counter("ticketing.bookings.reserve_conflicts");
 
         var result = await _service.ReserveAsync(Buyer, Request(ev, null, Pista(2)));
 
         Assert.Equal(ErrorCode.TicketsUnavailable, result.Error);
         _transaction.Verify(t => t.CommitAsync(It.IsAny<CancellationToken>()), Times.Never);
+        Assert.Equal(1, Total(conflicts));
     }
 
     // ---- Confirm ----
@@ -341,6 +362,7 @@ public class BookingServiceTests
     public async Task Confirm_SellsTicketsAndRecordsPayment()
     {
         var booking = GivenBooking(Buyer);
+        using var confirmed = Counter("ticketing.bookings.confirmed");
 
         var result = await _service.ConfirmAsync(booking.Id, Buyer, Payment());
 
@@ -350,6 +372,7 @@ public class BookingServiceTests
         Assert.Equal("fake_123", booking.PaymentReference);
         _payments.Verify(p => p.ChargeAsync(booking.Id, 550m, It.IsAny<PaymentDetails>(), It.IsAny<CancellationToken>()), Times.Once);
         _transaction.Verify(t => t.CommitAsync(It.IsAny<CancellationToken>()), Times.Once);
+        Assert.Equal(1, Total(confirmed));
     }
 
     [Fact]
@@ -377,6 +400,7 @@ public class BookingServiceTests
     public async Task Confirm_FailsWithBookingExpired_AndReleasesTickets()
     {
         var booking = GivenBooking(Buyer, expiresAt: Now.UtcDateTime.AddSeconds(-1));
+        using var expired = Counter("ticketing.bookings.expired");
 
         var result = await _service.ConfirmAsync(booking.Id, Buyer, Payment());
 
@@ -385,6 +409,7 @@ public class BookingServiceTests
         _bookings.Verify(b => b.ReleaseTicketsAsync(booking.Id, It.IsAny<CancellationToken>()), Times.Once);
         _bookings.Verify(b => b.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Once);
         _payments.Verify(p => p.ChargeAsync(It.IsAny<Guid>(), It.IsAny<decimal>(), It.IsAny<PaymentDetails>(), It.IsAny<CancellationToken>()), Times.Never);
+        Assert.Equal(1, Total(expired));
     }
 
     [Theory]
@@ -432,6 +457,8 @@ public class BookingServiceTests
         _payments
             .Setup(p => p.ChargeAsync(It.IsAny<Guid>(), It.IsAny<decimal>(), It.IsAny<PaymentDetails>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(PaymentResult.Decline());
+        using var declined = Counter("ticketing.bookings.payment_declined");
+        using var confirmed = Counter("ticketing.bookings.confirmed");
 
         var result = await _service.ConfirmAsync(booking.Id, Buyer, Payment());
 
@@ -439,6 +466,8 @@ public class BookingServiceTests
         Assert.Equal(BookingStatus.Pending, booking.Status);
         _bookings.Verify(b => b.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
         _transaction.Verify(t => t.CommitAsync(It.IsAny<CancellationToken>()), Times.Never);
+        Assert.Equal(1, Total(declined));
+        Assert.Equal(0, Total(confirmed));
     }
 
     // ---- Cancel ----
@@ -447,12 +476,14 @@ public class BookingServiceTests
     public async Task Cancel_ReleasesTickets()
     {
         var booking = GivenBooking(Buyer);
+        using var cancelled = Counter("ticketing.bookings.cancelled");
 
         var result = await _service.CancelAsync(booking.Id, Buyer);
 
         Assert.Equal(BookingStatus.Cancelled, result.Data!.Status);
         _bookings.Verify(b => b.ReleaseTicketsAsync(booking.Id, It.IsAny<CancellationToken>()), Times.Once);
         _transaction.Verify(t => t.CommitAsync(It.IsAny<CancellationToken>()), Times.Once);
+        Assert.Equal(1, Total(cancelled));
     }
 
     [Fact]
