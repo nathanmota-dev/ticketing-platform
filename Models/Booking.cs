@@ -3,7 +3,7 @@ namespace ticketing_platform.Models;
 /// <summary>
 /// A purchase (or an attempt) of tickets of one event by a user. Maps the <c>bookings</c> table.
 /// The reserve creates it <see cref="BookingStatus.Pending"/> and holds its tickets until <see cref="ExpiresAt"/>;
-/// the confirm pays and sells them. The items stay as history after the booking expires or is cancelled.
+/// the payment's webhook sells them and confirms it (see <see cref="Payment"/>). The items stay as history after the booking expires or is cancelled.
 /// </summary>
 public class Booking
 {
@@ -26,16 +26,13 @@ public class Booking
     /// <summary>UTC. The reserve time plus <see cref="HoldDuration"/>.</summary>
     public DateTime ExpiresAt { get; set; }
 
-    /// <summary>UTC. Set by the confirm.</summary>
+    /// <summary>UTC. Set when the payment succeeds.</summary>
     public DateTime? ConfirmedAt { get; set; }
-
-    /// <summary>Id of the payment (fake for now, Stripe later).</summary>
-    public string? PaymentReference { get; set; }
 
     /// <summary>UTC.</summary>
     public DateTime CreatedAt { get; set; }
 
-    /// <summary>PostgreSQL <c>xmin</c>: a confirm and a cancel of the same booking at the same time can't both win.</summary>
+    /// <summary>PostgreSQL <c>xmin</c>: a payment's webhook and a cancel of the same booking at the same time can't both win.</summary>
     public uint Version { get; set; }
 
     public List<BookingItem> Items { get; set; } = [];

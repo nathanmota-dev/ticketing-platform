@@ -9,7 +9,7 @@ namespace ticketing_platform.Models;
 [JsonConverter(typeof(JsonStringEnumConverter<BookingStatus>))]
 public enum BookingStatus
 {
-    /// <summary>The tickets are reserved, waiting for the confirm until <see cref="Booking.ExpiresAt"/>.</summary>
+    /// <summary>The tickets are reserved, waiting for the payment until <see cref="Booking.ExpiresAt"/>.</summary>
     [JsonStringEnumMemberName("pending")]
     Pending,
 
@@ -21,7 +21,7 @@ public enum BookingStatus
     [JsonStringEnumMemberName("cancelled")]
     Cancelled,
 
-    /// <summary>It wasn't confirmed in time. Its tickets went back on sale.</summary>
+    /// <summary>It wasn't paid in time. Its tickets went back on sale.</summary>
     [JsonStringEnumMemberName("expired")]
     Expired
 }

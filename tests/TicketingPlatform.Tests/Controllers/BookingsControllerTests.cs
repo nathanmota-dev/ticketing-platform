@@ -7,6 +7,7 @@ using ticketing_platform.Controllers;
 using ticketing_platform.DTOs;
 using ticketing_platform.Models;
 using ticketing_platform.Services;
+using ticketing_platform.Services.Payments;
 using ticketing_platform.Services.Security;
 
 namespace TicketingPlatform.Tests.Controllers;
@@ -20,11 +21,12 @@ public class BookingsControllerTests
     private static readonly Guid UserId = Guid.NewGuid();
 
     private readonly Mock<IBookingService> _service = new();
+    private readonly Mock<IPaymentService> _payments = new();
     private readonly BookingsController _controller;
 
     public BookingsControllerTests()
     {
-        _controller = new BookingsController(_service.Object);
+        _controller = new BookingsController(_service.Object, _payments.Object);
         var claims = new List<Claim> { new(ClaimTypes.NameIdentifier, UserId.ToString()), new(ClaimTypes.Role, Role.Names.Customer) };
         _controller.ControllerContext = new ControllerContext
         {
@@ -46,11 +48,6 @@ public class BookingsControllerTests
         ConfirmedAt = null,
         CreatedAt = DateTime.UtcNow,
         Items = []
-    };
-
-    private static ConfirmBookingRequest Payment() => new()
-    {
-        PaymentDetails = new PaymentDetailsRequest { CardNumber = "4242424242424242", HolderName = "Maria Silva" }
     };
 
     private static void AssertError(IActionResult? result, ErrorCode code, int expectedStatus)
@@ -106,37 +103,58 @@ public class BookingsControllerTests
         _service.VerifyNoOtherCalls();
     }
 
-    // ---- Confirm ----
+    // ---- Checkout ----
 
     [Fact]
-    public async Task Confirm_Returns200()
+    public async Task Checkout_Returns200_WithTheCharge()
     {
-        var booking = Booking(BookingStatus.Confirmed);
-        _service
-            .Setup(s => s.ConfirmAsync(booking.Id, It.Is<CurrentUser>(c => c.UserId == UserId), It.IsAny<ConfirmBookingRequest>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(ServiceResult<BookingResponse>.Success(booking));
+        var bookingId = Guid.NewGuid();
+        var checkout = new CheckoutResponse
+        {
+            PaymentId = Guid.NewGuid(),
+            ClientSecret = "pi_123_secret_456",
+            PublishableKey = "pk_test_123",
+            Amount = 200m,
+            Currency = "brl",
+            ExpiresAt = DateTime.UtcNow.AddMinutes(10)
+        };
+        _payments
+            .Setup(s => s.CheckoutAsync(bookingId, It.Is<CurrentUser>(c => c.UserId == UserId), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(ServiceResult<CheckoutResponse>.Success(checkout));
 
-        var response = await _controller.Confirm(booking.Id, Payment(), CancellationToken.None);
+        var response = await _controller.Checkout(bookingId, CancellationToken.None);
 
         var ok = Assert.IsType<OkObjectResult>(response.Result);
-        Assert.Same(booking, ok.Value);
+        Assert.Same(checkout, ok.Value);
     }
 
     [Theory]
-    [InlineData(ErrorCode.PaymentDeclined, StatusCodes.Status402PaymentRequired)]
     [InlineData(ErrorCode.BookingNotFound, StatusCodes.Status404NotFound)]
     [InlineData(ErrorCode.BookingExpired, StatusCodes.Status409Conflict)]
     [InlineData(ErrorCode.InvalidBookingStatus, StatusCodes.Status409Conflict)]
-    [InlineData(ErrorCode.Conflict, StatusCodes.Status409Conflict)]
-    public async Task Confirm_MapsErrors(ErrorCode code, int status)
+    [InlineData(ErrorCode.BookingBelowMinimumCharge, StatusCodes.Status409Conflict)]
+    [InlineData(ErrorCode.HoldTooShort, StatusCodes.Status409Conflict)]
+    [InlineData(ErrorCode.PaymentProviderUnavailable, StatusCodes.Status502BadGateway)]
+    public async Task Checkout_MapsErrors(ErrorCode code, int status)
     {
-        _service
-            .Setup(s => s.ConfirmAsync(It.IsAny<Guid>(), It.IsAny<CurrentUser>(), It.IsAny<ConfirmBookingRequest>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(ServiceResult<BookingResponse>.Failure(code));
+        _payments
+            .Setup(s => s.CheckoutAsync(It.IsAny<Guid>(), It.IsAny<CurrentUser>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(ServiceResult<CheckoutResponse>.Failure(code));
 
-        var response = await _controller.Confirm(Guid.NewGuid(), Payment(), CancellationToken.None);
+        var response = await _controller.Checkout(Guid.NewGuid(), CancellationToken.None);
 
         AssertError(response.Result, code, status);
+    }
+
+    [Fact]
+    public async Task Checkout_Returns401_WithoutUserId()
+    {
+        LogOut();
+
+        var response = await _controller.Checkout(Guid.NewGuid(), CancellationToken.None);
+
+        AssertError(response.Result, ErrorCode.Unauthorized, StatusCodes.Status401Unauthorized);
+        _payments.VerifyNoOtherCalls();
     }
 
     // ---- Cancel ----

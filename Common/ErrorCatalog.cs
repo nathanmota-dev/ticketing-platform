@@ -39,7 +39,10 @@ public static class ErrorCatalog
         [ErrorCode.InvalidTickets] = new(StatusCodes.Status400BadRequest, "Some of the tickets or sections can't be booked for this event."),
         [ErrorCode.InvalidBookingStatus] = new(StatusCodes.Status409Conflict, "The booking's status doesn't allow this action."),
         [ErrorCode.BookingExpired] = new(StatusCodes.Status409Conflict, "The booking has expired."),
-        [ErrorCode.PaymentDeclined] = new(StatusCodes.Status402PaymentRequired, "The payment was declined."),
+        [ErrorCode.BookingBelowMinimumCharge] = new(StatusCodes.Status409Conflict, "The booking's total is below the smallest charge."),
+        [ErrorCode.HoldTooShort] = new(StatusCodes.Status409Conflict, "Too little time is left on the booking's hold to pay."),
+        [ErrorCode.InvalidWebhookSignature] = new(StatusCodes.Status400BadRequest, "The webhook signature is invalid."),
+        [ErrorCode.PaymentProviderUnavailable] = new(StatusCodes.Status502BadGateway, "The payment provider is unavailable. Try again."),
         [ErrorCode.InternalError] = new(StatusCodes.Status500InternalServerError, "An unexpected error occurred."),
     };
 

@@ -4,7 +4,6 @@ using ticketing_platform.DTOs;
 using ticketing_platform.Models;
 using ticketing_platform.Repositories;
 using ticketing_platform.Services.Locking;
-using ticketing_platform.Services.Payments;
 using ticketing_platform.Services.Security;
 
 namespace ticketing_platform.Services;
@@ -14,8 +13,8 @@ public sealed class BookingService(
     IEventRepository eventRepository,
     IVenueRepository venueRepository,
     ITicketRepository ticketRepository,
-    IPaymentService paymentService,
     ITicketLockService ticketLock,
+    BookingHolds holds,
     TimeProvider timeProvider,
     TicketingMetrics metrics,
     ILogger<BookingService> logger) : IBookingService
@@ -140,80 +139,18 @@ public sealed class BookingService(
         }
     }
 
-    public async Task<ServiceResult<BookingResponse>> ConfirmAsync(
-        Guid id, CurrentUser caller, ConfirmBookingRequest request, CancellationToken cancellationToken = default)
-    {
-        var now = timeProvider.GetUtcNow().UtcDateTime;
-
-        var booking = await GetAccessibleAsync(id, caller, cancellationToken);
-        if (booking is null)
-        {
-            return Fail(ErrorCode.BookingNotFound);
-        }
-
-        if (await ExpireIfDueAsync(booking, now, cancellationToken))
-        {
-            return Fail(ErrorCode.BookingExpired);
-        }
-
-        if (booking.Status != BookingStatus.Pending)
-        {
-            return Fail(ErrorCode.InvalidBookingStatus);
-        }
-
-        if (booking.Event.Status != EventStatus.Published)
-        {
-            return Fail(ErrorCode.InvalidEventStatus);
-        }
-
-        await using var transaction = await bookingRepository.BeginTransactionAsync(cancellationToken);
-
-        // Selling first locks the ticket rows until the commit. Fewer rows means another confirm or cancel of this
-        // booking got there first; the booking's row version would catch it too, but only after the charge.
-        var sold = await bookingRepository.SellTicketsAsync(booking.Id, cancellationToken);
-        if (sold != booking.Items.Count)
-        {
-            return Fail(ErrorCode.Conflict);
-        }
-
-        var details = request.PaymentDetails!;
-        var payment = await paymentService.ChargeAsync(
-            booking.Id, booking.TotalAmount, new PaymentDetails(details.CardNumber, details.HolderName), cancellationToken);
-
-        if (!payment.Approved)
-        {
-            metrics.PaymentDeclined();
-            logger.LogInformation("Payment declined for booking {BookingId}", booking.Id);
-            return Fail(ErrorCode.PaymentDeclined);
-        }
-
-        booking.Status = BookingStatus.Confirmed;
-        booking.ConfirmedAt = now;
-        booking.PaymentReference = payment.Reference;
-        await bookingRepository.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
-
-        // The tickets are sold: the database refuses them from now on, so the lock has nothing left to filter.
-        await UnlockAsync(booking);
-
-        metrics.BookingConfirmed();
-        logger.LogInformation("Booking {BookingId} confirmed by user {UserId}", booking.Id, caller.UserId);
-
-        return await ToResponseAsync(booking, cancellationToken);
-    }
-
     public async Task<ServiceResult<BookingResponse>> CancelAsync(
         Guid id, CurrentUser caller, CancellationToken cancellationToken = default)
     {
         var now = timeProvider.GetUtcNow().UtcDateTime;
 
-        var booking = await GetAccessibleAsync(id, caller, cancellationToken);
+        var booking = await holds.GetAccessibleAsync(id, caller, cancellationToken);
         if (booking is null)
         {
             return Fail(ErrorCode.BookingNotFound);
         }
 
-        if (await ExpireIfDueAsync(booking, now, cancellationToken))
+        if (await holds.ExpireIfDueAsync(booking, now, cancellationToken))
         {
             return Fail(ErrorCode.BookingExpired);
         }
@@ -223,7 +160,7 @@ public sealed class BookingService(
             return Fail(ErrorCode.InvalidBookingStatus);
         }
 
-        await ReleaseAsync(booking, BookingStatus.Cancelled, cancellationToken);
+        await holds.ReleaseAsync(booking, BookingStatus.Cancelled, cancellationToken);
 
         metrics.BookingCancelled();
         logger.LogInformation("Booking {BookingId} cancelled by user {UserId}", booking.Id, caller.UserId);
@@ -234,13 +171,13 @@ public sealed class BookingService(
     public async Task<ServiceResult<BookingResponse>> GetByIdAsync(
         Guid id, CurrentUser caller, CancellationToken cancellationToken = default)
     {
-        var booking = await GetAccessibleAsync(id, caller, cancellationToken);
+        var booking = await holds.GetAccessibleAsync(id, caller, cancellationToken);
         if (booking is null)
         {
             return Fail(ErrorCode.BookingNotFound);
         }
 
-        await ExpireIfDueAsync(booking, timeProvider.GetUtcNow().UtcDateTime, cancellationToken);
+        await holds.ExpireIfDueAsync(booking, timeProvider.GetUtcNow().UtcDateTime, cancellationToken);
         return await ToResponseAsync(booking, cancellationToken);
     }
 
@@ -290,45 +227,6 @@ public sealed class BookingService(
         return candidates.All(c =>
             !currentBatches.TryGetValue(c.SectionId, out var current) || batchNumbers[c.BatchId] <= current);
     }
-
-    /// <summary>The booking when the caller is its user or an admin; null otherwise, so others can't tell it exists.</summary>
-    private async Task<Booking?> GetAccessibleAsync(Guid id, CurrentUser caller, CancellationToken cancellationToken)
-    {
-        var booking = await bookingRepository.GetByIdAsync(id, cancellationToken);
-        return booking is not null && caller.CanManage(booking.UserId) ? booking : null;
-    }
-
-    /// <summary>Marks a pending booking whose hold ran out as expired and frees its tickets. Returns whether it did.</summary>
-    private async Task<bool> ExpireIfDueAsync(Booking booking, DateTime now, CancellationToken cancellationToken)
-    {
-        if (!booking.IsDue(now))
-        {
-            return false;
-        }
-
-        await ReleaseAsync(booking, BookingStatus.Expired, cancellationToken);
-        metrics.BookingExpired();
-        logger.LogInformation("Booking {BookingId} expired", booking.Id);
-        return true;
-    }
-
-    /// <summary>Puts the tickets the booking still holds back on sale and moves it to <paramref name="status"/>.</summary>
-    private async Task ReleaseAsync(Booking booking, BookingStatus status, CancellationToken cancellationToken)
-    {
-        await using var transaction = await bookingRepository.BeginTransactionAsync(cancellationToken);
-
-        await bookingRepository.ReleaseTicketsAsync(booking.Id, cancellationToken);
-        booking.Status = status;
-        await bookingRepository.SaveChangesAsync(cancellationToken);
-
-        await transaction.CommitAsync(cancellationToken);
-        await UnlockAsync(booking);
-    }
-
-    /// <summary>Releases the booking's ticket lock in Redis. Best effort: the TTL removes whatever this misses.</summary>
-    private Task UnlockAsync(Booking booking) =>
-        ticketLock.ReleaseAsync(
-            booking.Items.Select(i => i.TicketId).ToList(), new TicketLockOwner(booking.UserId, booking.Id));
 
     private async Task<ServiceResult<BookingResponse>> ToResponseAsync(Booking booking, CancellationToken cancellationToken)
     {

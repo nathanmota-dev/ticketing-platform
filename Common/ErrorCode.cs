@@ -105,8 +105,20 @@ public enum ErrorCode
     /// <summary>The booking wasn't confirmed in time: its tickets went back on sale.</summary>
     BookingExpired = 7004,
 
-    /// <summary>The payment was declined.</summary>
-    PaymentDeclined = 7005,
+    /// <summary>
+    /// The booking's total is below the payment provider's smallest charge (R$ 0,50). Only bookings of batches saved
+    /// before <c>Tickets:MinPrice</c> existed can get here.
+    /// </summary>
+    BookingBelowMinimumCharge = 8000,
+
+    /// <summary>Less than a minute is left of the booking's hold: not enough time to pay (a Pix code lasts at least 60 s).</summary>
+    HoldTooShort = 8001,
+
+    /// <summary>The webhook's signature doesn't match its body: it didn't come from the payment provider.</summary>
+    InvalidWebhookSignature = 8002,
+
+    /// <summary>The payment provider couldn't be reached or failed. Nothing was charged; try again.</summary>
+    PaymentProviderUnavailable = 8003,
 
     /// <summary>An unexpected error happened on the server.</summary>
     InternalError = 9000

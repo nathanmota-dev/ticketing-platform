@@ -2,7 +2,7 @@
   "info": {
     "name": "Ticketing Platform - Users",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
-    "description": "Operações principais de auth, do CRUD de users, do CRUD de locais (venues), do CRUD de eventos, da geração de ingressos e da compra (bookings). Rode a collection inteira no Collection Runner, na ordem: o Postman guarda o cookie `ticketing.session` do último login e manda nos requests seguintes.\n\nA pasta `2. Users (admin)` loga com `adminEmail`/`adminPassword`; esse admin precisa existir no banco (local: `admin@admin.com` / `admin`).\n\nA pasta `3. Venues (organizer)` usa o admin só para criar um organizer; depois loga como esse organizer, que cadastra e edita o próprio local.\n\nA pasta `4. Events (organizer)` reusa o organizer da pasta 3: cadastra um local, cria um evento (draft), gera os ingressos, publica, lista, cancela e apaga um rascunho. Rode a pasta 3 antes.\n\nA pasta `5. Tickets (organizer)` também reusa o organizer da pasta 3: cadastra um local com pista e cadeiras, cria um evento, gera o 1º e o 2º lote, publica e consulta a disponibilidade e o mapa de assentos.\n\nA pasta `6. Bookings (customer)` loga com `customerEmail` (padrão `customer@customer.com` / `s3nha-forte`, que precisa existir no banco; a pasta 1 troca pelo customer que ela cadastra) e usa o evento publicado da pasta 5: escolhe um assento no mapa, reserva o assento e 2 lugares de pista, tenta reservar o mesmo assento de novo (barrado pelo lock no Redis, `409`), confirma com o pagamento fake, reserva e cancela outra, e lista as compras. Rode a pasta 5 antes.\n\nTroque `baseUrl` nas variáveis da collection se a API não estiver em http://localhost:5158."
+    "description": "Operações principais de auth, do CRUD de users, do CRUD de locais (venues), do CRUD de eventos, da geração de ingressos e da compra (bookings). Rode a collection inteira no Collection Runner, na ordem: o Postman guarda o cookie `ticketing.session` do último login e manda nos requests seguintes.\n\nA pasta `2. Users (admin)` loga com `adminEmail`/`adminPassword`; esse admin precisa existir no banco (local: `admin@admin.com` / `admin`).\n\nA pasta `3. Venues (organizer)` usa o admin só para criar um organizer; depois loga como esse organizer, que cadastra e edita o próprio local.\n\nA pasta `4. Events (organizer)` reusa o organizer da pasta 3: cadastra um local, cria um evento (draft), gera os ingressos, publica, lista, cancela e apaga um rascunho. Rode a pasta 3 antes.\n\nA pasta `5. Tickets (organizer)` também reusa o organizer da pasta 3: cadastra um local com pista e cadeiras, cria um evento, gera o 1º e o 2º lote, publica e consulta a disponibilidade e o mapa de assentos.\n\nA pasta `6. Bookings (customer)` loga com `customerEmail` (padrão `customer@customer.com` / `s3nha-forte`, que precisa existir no banco; a pasta 1 troca pelo customer que ela cadastra) e usa o evento publicado da pasta 5: escolhe um assento no mapa, reserva o assento e 2 lugares de pista, tenta reservar o mesmo assento de novo (barrado pelo lock no Redis, `409`), faz o checkout no Stripe (o pagamento em si é pela Stripe CLI), reserva e cancela outra, e lista as compras. Rode a pasta 5 antes.\n\nTroque `baseUrl` nas variáveis da collection se a API não estiver em http://localhost:5158."
   },
   "item": [
     {
@@ -2317,14 +2317,17 @@
           }
         },
         {
-          "name": "53. Confirmar (pagamento fake)",
+          "name": "53. Checkout (Stripe)",
           "event": [
             {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test(\"Status 200\", () => pm.response.to.have.status(200));"
+                  "pm.test(\"Status 200\", () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.collectionVariables.set(\"paymentId\", body.paymentId);",
+                  "pm.collectionVariables.set(\"paymentIntentId\", body.clientSecret.split(\"_secret_\")[0]);"
                 ]
               }
             }
@@ -2335,14 +2338,10 @@
               {
                 "key": "Accept",
                 "value": "application/json"
-              },
-              {
-                "key": "Content-Type",
-                "value": "application/json"
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/api/bookings/{{bookingId}}/confirm",
+              "raw": "{{baseUrl}}/api/bookings/{{bookingId}}/checkout",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -2350,18 +2349,10 @@
                 "api",
                 "bookings",
                 "{{bookingId}}",
-                "confirm"
+                "checkout"
               ]
             },
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"paymentDetails\": {\n    \"cardNumber\": \"4242424242424242\",\n    \"holderName\": \"Joao Lima Souza\"\n  }\n}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
-            }
+            "description": "Cria o PaymentIntent no Stripe e devolve o `clientSecret`. A booking só vira `confirmed` quando o webhook chegar: pague com `stripe payment_intents confirm {{paymentIntentId}} --payment-method pm_card_visa` (com o `stripe listen` rodando) e rode o 56 de novo."
           }
         },
         {
@@ -2626,6 +2617,14 @@
     },
     {
       "key": "cancelBookingId",
+      "value": ""
+    },
+    {
+      "key": "paymentId",
+      "value": ""
+    },
+    {
+      "key": "paymentIntentId",
       "value": ""
     }
   ]

@@ -60,7 +60,7 @@ Assim, o pico vira dois problemas separados. A leitura cresce com mais cache, r�
 
 - **Borda:** o **load balancer** termina o TLS, limita requests por IP e distribui as requisições entre as instâncias. Na API, os endpoints sensíveis (reserve, entrada na fila) têm um segundo limite, por user.
 - **Reserva:** o **Ticket Lock no Redis** barra a disputa pelo mesmo assento antes do banco: quem perde recebe `409` sem tocar no PostgreSQL. O **PostgreSQL continua a fonte da verdade** da reserva (update condicional com `SKIP LOCKED`), então o Redis fora do ar não vende ingresso duas vezes. A pista (por quantidade) não usa o lock.
-- **Pagamento:** o confirm cria um PaymentIntent no **Stripe**, e o webhook do Stripe confirma a booking e vende os tickets.
+- **Pagamento:** o checkout cria um PaymentIntent no **Stripe** (cartão e Pix), e o webhook do Stripe confirma a booking e vende os tickets. O Stripe fica atrás de uma interface (`IPaymentProvider`), para trocar ou somar providers sem mexer nas regras.
 - **Assentos em tempo real:** depois do commit, a API publica a mudança de assento numa exchange *fanout* do **RabbitMQ**. Cada instância tem a própria fila e repassa a mudança, por **SSE**, aos clients que acompanham aquele evento. O client carrega o mapa de assentos e aplica as mudanças por cima. Quando reconecta, carrega o mapa de novo.
 - **Expiração do hold:** a reserva publica uma mensagem com TTL de 10 min. Quando o TTL vence, a mensagem vai para a *dead-letter exchange*, e um consumer expira a booking se ela ainda estiver pendente e avisa que os assentos voltaram a ficar livres.
 - **Virtual Waiting Queue:** na abertura de vendas de um evento muito procurado, o user entra numa fila no Redis e só reserva depois de ser admitido. No máximo N pessoas compram ao mesmo tempo. Cada pessoa admitida recebe um passe com prazo de validade, e uma nova pessoa só entra quando outra sai: quando termina a compra ou quando o passe vence. O N sai do teste de carga: quantos compradores simultâneos o PostgreSQL aguenta. A fila só protege as rotas de compra. Buscar e ver eventos não passa por ela. Não há job: a limpeza dos passes vencidos e a admissão dos próximos acontecem num script Lua, quando alguém consulta a posição.
@@ -68,7 +68,7 @@ Assim, o pico vira dois problemas separados. A leitura cresce com mais cache, r�
 - **Banco:** o PostgreSQL primário recebe todas as escritas, com um PgBouncer na frente para que as instâncias da API não estourem o limite de conexões. A réplica de leitura atende as leituras públicas (página do evento, listagem e busca). O mapa de assentos de quem foi admitido na fila, as bookings e "minhas compras" leem do primário, porque a réplica pode estar alguns instantes atrasada.
 - **Busca:** fica no PostgreSQL (índice trigram para a busca parcial por nome), sem Elasticsearch. Os filtros são por nome, cidade, categoria e data, e o banco dá conta disso.
 
-Hoje já estão prontos: a API com auth, locais, eventos, lotes de ingressos e reservas (com pagamento fake), e o ticket lock no Redis. Os próximos passos são Stripe, RabbitMQ com SSE, Waiting Queue, cache/CDN e réplica de leitura.
+Hoje já estão prontos: a API com auth, locais, eventos, lotes de ingressos, reservas, o ticket lock no Redis e o pagamento com Stripe (caminho feliz). Os próximos passos são o caminho triste do pagamento (recusa, cancel e estorno), RabbitMQ com SSE, Waiting Queue, cache/CDN e réplica de leitura.
 
 ## Stack
 
@@ -78,7 +78,7 @@ Hoje já estão prontos: a API com auth, locais, eventos, lotes de ingressos e r
 - OpenTelemetry + Grafana (traces, métricas e logs)
 - Redis
 - RabbitMQ (planejado)
-- Stripe (planejado)
+- Stripe
 
 A arquitetura vai crescer aos poucos à medida que o projeto evolui.
 

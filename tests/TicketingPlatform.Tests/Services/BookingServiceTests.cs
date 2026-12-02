@@ -9,7 +9,6 @@ using ticketing_platform.Models;
 using ticketing_platform.Repositories;
 using ticketing_platform.Services;
 using ticketing_platform.Services.Locking;
-using ticketing_platform.Services.Payments;
 using ticketing_platform.Services.Security;
 using TicketingPlatform.Tests.Common;
 
@@ -30,7 +29,6 @@ public class BookingServiceTests : IDisposable
     private readonly Mock<IEventRepository> _events = new();
     private readonly Mock<IVenueRepository> _venues = new();
     private readonly Mock<ITicketRepository> _tickets = new();
-    private readonly Mock<IPaymentService> _payments = new();
     private readonly Mock<ITicketLockService> _ticketLock = new();
     private readonly Mock<IDbContextTransaction> _transaction = new();
     private readonly TestMeterFactory _meterFactory = new();
@@ -71,9 +69,6 @@ public class BookingServiceTests : IDisposable
         _bookings
             .Setup(b => b.InsertItemsAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((2, 550m));
-        _payments
-            .Setup(p => p.ChargeAsync(It.IsAny<Guid>(), It.IsAny<decimal>(), It.IsAny<PaymentDetails>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(PaymentResult.Approve("fake_123"));
 
         // Cadeira: batch 1 is on sale, batch 2 hasn't opened.
         _tickets
@@ -87,9 +82,11 @@ public class BookingServiceTests : IDisposable
         // The lock in Redis lets every reserve through unless a test says otherwise.
         GivenLock(TicketLockResult.Acquired);
 
+        var metrics = new TicketingMetrics(_meterFactory);
+        var holds = new BookingHolds(_bookings.Object, _ticketLock.Object, metrics, NullLogger<BookingHolds>.Instance);
         _service = new BookingService(
-            _bookings.Object, _events.Object, _venues.Object, _tickets.Object, _payments.Object, _ticketLock.Object,
-            time.Object, new TicketingMetrics(_meterFactory), NullLogger<BookingService>.Instance);
+            _bookings.Object, _events.Object, _venues.Object, _tickets.Object, _ticketLock.Object, holds,
+            time.Object, metrics, NullLogger<BookingService>.Instance);
     }
 
     public void Dispose() => _meterFactory.Dispose();
@@ -162,11 +159,6 @@ public class BookingServiceTests : IDisposable
         new() { EventId = ev.Id, TicketIds = ticketIds?.ToList() ?? [], GeneralAdmission = [.. ga] };
 
     private GeneralAdmissionItem Pista(int quantity = 2) => new() { SectionId = _pista.Id, Quantity = quantity };
-
-    private static ConfirmBookingRequest Payment() => new()
-    {
-        PaymentDetails = new PaymentDetailsRequest { CardNumber = "4242424242424242", HolderName = "Maria Silva" }
-    };
 
     private void GivenLock(TicketLockResult result) =>
         _ticketLock
@@ -465,122 +457,6 @@ public class BookingServiceTests : IDisposable
         Assert.Equal(ErrorCode.TicketsUnavailable, result.Error);
         _bookings.Verify(b => b.BeginTransactionAsync(It.IsAny<CancellationToken>()), Times.Once);
         VerifyLockReleased(Times.Never());
-    }
-
-    // ---- Confirm ----
-
-    [Fact]
-    public async Task Confirm_SellsTicketsAndRecordsPayment()
-    {
-        var booking = GivenBooking(Buyer);
-        using var confirmed = Counter("ticketing.bookings.confirmed");
-
-        var result = await _service.ConfirmAsync(booking.Id, Buyer, Payment());
-
-        Assert.True(result.IsSuccess);
-        Assert.Equal(BookingStatus.Confirmed, result.Data!.Status);
-        Assert.Equal(Now.UtcDateTime, result.Data.ConfirmedAt);
-        Assert.Equal("fake_123", booking.PaymentReference);
-        _payments.Verify(p => p.ChargeAsync(booking.Id, 550m, It.IsAny<PaymentDetails>(), It.IsAny<CancellationToken>()), Times.Once);
-        _transaction.Verify(t => t.CommitAsync(It.IsAny<CancellationToken>()), Times.Once);
-        VerifyLockReleased(booking);
-        Assert.Equal(1, Total(confirmed));
-    }
-
-    [Fact]
-    public async Task Confirm_Works_ForAdmin()
-    {
-        var booking = GivenBooking(Buyer);
-
-        var result = await _service.ConfirmAsync(booking.Id, Admin, Payment());
-
-        Assert.True(result.IsSuccess);
-    }
-
-    [Fact]
-    public async Task Confirm_FailsWithBookingNotFound_ForAnotherUser()
-    {
-        var booking = GivenBooking(Buyer);
-
-        var result = await _service.ConfirmAsync(booking.Id, OtherUser, Payment());
-
-        Assert.Equal(ErrorCode.BookingNotFound, result.Error);
-        _bookings.Verify(b => b.SellTicketsAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
-    }
-
-    [Fact]
-    public async Task Confirm_FailsWithBookingExpired_AndReleasesTickets()
-    {
-        var booking = GivenBooking(Buyer, expiresAt: Now.UtcDateTime.AddSeconds(-1));
-        using var expired = Counter("ticketing.bookings.expired");
-
-        var result = await _service.ConfirmAsync(booking.Id, Buyer, Payment());
-
-        Assert.Equal(ErrorCode.BookingExpired, result.Error);
-        Assert.Equal(BookingStatus.Expired, booking.Status);
-        _bookings.Verify(b => b.ReleaseTicketsAsync(booking.Id, It.IsAny<CancellationToken>()), Times.Once);
-        _bookings.Verify(b => b.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Once);
-        _payments.Verify(p => p.ChargeAsync(It.IsAny<Guid>(), It.IsAny<decimal>(), It.IsAny<PaymentDetails>(), It.IsAny<CancellationToken>()), Times.Never);
-        Assert.Equal(1, Total(expired));
-    }
-
-    [Theory]
-    [InlineData(BookingStatus.Confirmed)]
-    [InlineData(BookingStatus.Cancelled)]
-    [InlineData(BookingStatus.Expired)]
-    public async Task Confirm_FailsWithInvalidBookingStatus_WhenNotPending(BookingStatus status)
-    {
-        var booking = GivenBooking(Buyer, status);
-
-        var result = await _service.ConfirmAsync(booking.Id, Buyer, Payment());
-
-        Assert.Equal(ErrorCode.InvalidBookingStatus, result.Error);
-        _bookings.Verify(b => b.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
-    }
-
-    [Fact]
-    public async Task Confirm_FailsWithInvalidEventStatus_WhenEventWasCancelled()
-    {
-        var booking = GivenBooking(Buyer, eventStatus: EventStatus.Cancelled);
-
-        var result = await _service.ConfirmAsync(booking.Id, Buyer, Payment());
-
-        Assert.Equal(ErrorCode.InvalidEventStatus, result.Error);
-        _bookings.Verify(b => b.SellTicketsAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
-    }
-
-    [Fact]
-    public async Task Confirm_FailsWithConflict_AndDoesNotCharge_WhenTicketsWereTaken()
-    {
-        var booking = GivenBooking(Buyer);
-        _bookings.Setup(b => b.SellTicketsAsync(booking.Id, It.IsAny<CancellationToken>())).ReturnsAsync(1);
-
-        var result = await _service.ConfirmAsync(booking.Id, Buyer, Payment());
-
-        Assert.Equal(ErrorCode.Conflict, result.Error);
-        _payments.Verify(p => p.ChargeAsync(It.IsAny<Guid>(), It.IsAny<decimal>(), It.IsAny<PaymentDetails>(), It.IsAny<CancellationToken>()), Times.Never);
-        _transaction.Verify(t => t.CommitAsync(It.IsAny<CancellationToken>()), Times.Never);
-    }
-
-    [Fact]
-    public async Task Confirm_FailsWithPaymentDeclined_AndRollsBack()
-    {
-        var booking = GivenBooking(Buyer);
-        _payments
-            .Setup(p => p.ChargeAsync(It.IsAny<Guid>(), It.IsAny<decimal>(), It.IsAny<PaymentDetails>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(PaymentResult.Decline());
-        using var declined = Counter("ticketing.bookings.payment_declined");
-        using var confirmed = Counter("ticketing.bookings.confirmed");
-
-        var result = await _service.ConfirmAsync(booking.Id, Buyer, Payment());
-
-        Assert.Equal(ErrorCode.PaymentDeclined, result.Error);
-        Assert.Equal(BookingStatus.Pending, booking.Status);
-        _bookings.Verify(b => b.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
-        _transaction.Verify(t => t.CommitAsync(It.IsAny<CancellationToken>()), Times.Never);
-        VerifyLockReleased(Times.Never());
-        Assert.Equal(1, Total(declined));
-        Assert.Equal(0, Total(confirmed));
     }
 
     // ---- Cancel ----

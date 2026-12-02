@@ -15,7 +15,8 @@ public sealed class TicketingMetrics
     private readonly Counter<long> _ticketsReserved;
     private readonly Counter<long> _reserveConflicts;
     private readonly Counter<long> _bookingsConfirmed;
-    private readonly Counter<long> _paymentsDeclined;
+    private readonly Counter<long> _paymentsCreated;
+    private readonly Counter<long> _paymentsSucceeded;
     private readonly Counter<long> _bookingsCancelled;
     private readonly Counter<long> _bookingsExpired;
     private readonly Counter<long> _ticketLockConflicts;
@@ -34,8 +35,10 @@ public sealed class TicketingMetrics
             "Reserves refused because another booking took the tickets first.");
         _bookingsConfirmed = meter.CreateCounter<long>(
             "ticketing.bookings.confirmed", "{booking}", "Bookings paid and confirmed.");
-        _paymentsDeclined = meter.CreateCounter<long>(
-            "ticketing.bookings.payment_declined", "{booking}", "Confirmations refused by the payment provider.");
+        _paymentsCreated = meter.CreateCounter<long>(
+            "ticketing.payments.created", "{payment}", "Payments created at the provider by a checkout.");
+        _paymentsSucceeded = meter.CreateCounter<long>(
+            "ticketing.payments.succeeded", "{payment}", "Payments the provider confirmed by webhook.");
         _bookingsCancelled = meter.CreateCounter<long>(
             "ticketing.bookings.cancelled", "{booking}", "Bookings cancelled by their user.");
         _bookingsExpired = meter.CreateCounter<long>(
@@ -58,7 +61,9 @@ public sealed class TicketingMetrics
 
     public void BookingConfirmed() => _bookingsConfirmed.Add(1);
 
-    public void PaymentDeclined() => _paymentsDeclined.Add(1);
+    public void PaymentCreated() => _paymentsCreated.Add(1);
+
+    public void PaymentSucceeded() => _paymentsSucceeded.Add(1);
 
     public void BookingCancelled() => _bookingsCancelled.Add(1);
 

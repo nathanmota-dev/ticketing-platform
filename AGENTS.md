@@ -2,7 +2,7 @@
 
 ## Project
 
-Ticketing platform for events, in the style of Ticketmaster: search events, view their details, and reserve and buy tickets. The target architecture (API gateway, search, event and booking services, virtual waiting queue) is in `README.md` and grows step by step. Today the API has users with roles, cookie-based login with sessions stored in the database (so they can be revoked), role-based authorization (every route needs login by default and `/api/users` is admin only), venues with sections and seats (public reads; admins and organizers write, and an organizer only changes the venues they created), and events with a `draft | published | cancelled` status (public paginated list of published events filtered by city, category and date range; organizers manage their own events and see their drafts in `/api/events/mine`; publishing needs tickets), and tickets generated in batches ("lotes") per section by the event's organizer, with a public availability summary and seat map (only the lowest batch with free tickets is on sale), and bookings: a logged-in user reserves seats by ticket id and general admission by quantity (held 10 minutes by a conditional update, so two users never get the same ticket), confirms with a fake payment or cancels, and lists their own purchases in `/api/bookings/me`. In front of the database, a ticket lock in Redis (`{ticketId: userId:bookingId}`, TTL 10 min) refuses users who lose the race for a seat before they reach PostgreSQL; PostgreSQL stays the source of truth and the lock fails open when Redis is down. The plan for events, tickets and bookings is in `Docs/eventos-e-reservas.md`.
+Ticketing platform for events, in the style of Ticketmaster: search events, view their details, and reserve and buy tickets. The target architecture (API gateway, search, event and booking services, virtual waiting queue) is in `README.md` and grows step by step. Today the API has users with roles, cookie-based login with sessions stored in the database (so they can be revoked), role-based authorization (every route needs login by default and `/api/users` is admin only), venues with sections and seats (public reads; admins and organizers write, and an organizer only changes the venues they created), and events with a `draft | published | cancelled` status (public paginated list of published events filtered by city, category and date range; organizers manage their own events and see their drafts in `/api/events/mine`; publishing needs tickets), and tickets generated in batches ("lotes") per section by the event's organizer, with a public availability summary and seat map (only the lowest batch with free tickets is on sale), and bookings: a logged-in user reserves seats by ticket id and general admission by quantity (held 10 minutes by a conditional update, so two users never get the same ticket), pays through Stripe or cancels, and lists their own purchases in `/api/bookings/me`. Payments: `POST /api/bookings/{id}/checkout` creates a PaymentIntent (card and Pix, BRL) and returns its client secret; Stripe's signed webhook (`POST /api/payments/stripe/webhook`, anonymous) sells the tickets and confirms the booking, idempotent by status. Stripe sits behind `IPaymentProvider` (`StripePaymentProvider`), and `PaymentService` only sees the interface. In front of the database, a ticket lock in Redis (`{ticketId: userId:bookingId}`, TTL 10 min) refuses users who lose the race for a seat before they reach PostgreSQL; PostgreSQL stays the source of truth and the lock fails open when Redis is down. The plan for events, tickets and bookings is in `Docs/eventos-e-reservas.md`, and for payments in `Docs/pagamentos.md`.
 
 ## Stack
 
@@ -13,7 +13,8 @@ Ticketing platform for events, in the style of Ticketmaster: search events, view
 - Docker Compose for local PostgreSQL and observability
 - OpenTelemetry SDK (traces, metrics, logs) sending OTLP to the `grafana/otel-lgtm` container (Collector + Tempo + Loki + Prometheus + Grafana); see `Docs/observabilidade.md`
 - Redis (StackExchange.Redis) for the ticket lock; Testcontainers (Redis) for its tests
-- Planned: RabbitMQ, Elasticsearch, Stripe
+- Stripe (Stripe.net) for payments, behind `IPaymentProvider`; the Stripe CLI forwards webhooks in development
+- Planned: RabbitMQ, Elasticsearch
 
 ## Commands
 
@@ -22,6 +23,8 @@ docker compose up -d                 # PostgreSQL + Redis + otel-lgtm (Grafana a
 dotnet tool restore                  # dotnet-ef
 dotnet ef database update            # apply migrations
 dotnet run --launch-profile http     # API + Swagger at http://localhost:5158/swagger
+stripe listen --events payment_intent.succeeded,payment_intent.payment_failed,payment_intent.canceled \
+  --forward-to localhost:5158/api/payments/stripe/webhook   # Stripe webhooks in dev (prints the whsec_)
 dotnet test                          # tests
 git config core.hooksPath .github/hooks  # enable pre-commit hook (once per clone)
 ```
