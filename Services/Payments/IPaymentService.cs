@@ -1,0 +1,32 @@
+using ticketing_platform.Common;
+using ticketing_platform.DTOs;
+using ticketing_platform.Services.Security;
+
+namespace ticketing_platform.Services.Payments;
+
+/// <summary>
+/// Paying a booking. The checkout creates the charge at the provider (<see cref="IPaymentProvider"/>) and the front end
+/// pays it there; the provider's webhook then sells the tickets and confirms the booking. Every change is conditional
+/// on the current status, so a webhook delivered twice changes nothing the second time. See <c>Docs/pagamentos.md</c>.
+/// </summary>
+public interface IPaymentService
+{
+    /// <summary>
+    /// Starts paying a pending booking: creates its payment and the charge at the provider, or returns the ones it
+    /// already has (calling twice gives the same client secret). Fails with <see cref="ErrorCode.BookingNotFound"/>,
+    /// <see cref="ErrorCode.BookingExpired"/>, <see cref="ErrorCode.InvalidBookingStatus"/>,
+    /// <see cref="ErrorCode.InvalidEventStatus"/>, <see cref="ErrorCode.BookingBelowMinimumCharge"/>,
+    /// <see cref="ErrorCode.HoldTooShort"/>, <see cref="ErrorCode.Conflict"/> or
+    /// <see cref="ErrorCode.PaymentProviderUnavailable"/>.
+    /// </summary>
+    Task<ServiceResult<CheckoutResponse>> CheckoutAsync(
+        Guid bookingId, CurrentUser caller, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Handles a webhook from the provider. A paid charge marks the payment succeeded, sells the booking's tickets and
+    /// confirms it, in one transaction. Events it doesn't handle, unknown charges and repeated deliveries succeed
+    /// without changes, so the provider stops sending them. Fails with
+    /// <see cref="ErrorCode.InvalidWebhookSignature"/>.
+    /// </summary>
+    Task<ServiceResult> HandleWebhookAsync(string payload, string signature, CancellationToken cancellationToken = default);
+}

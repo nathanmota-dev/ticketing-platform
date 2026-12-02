@@ -68,11 +68,6 @@ namespace ticketing_platform.Data.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("expires_at");
 
-                    b.Property<string>("PaymentReference")
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)")
-                        .HasColumnName("payment_reference");
-
                     b.Property<string>("Status")
                         .IsRequired()
                         .HasMaxLength(20)

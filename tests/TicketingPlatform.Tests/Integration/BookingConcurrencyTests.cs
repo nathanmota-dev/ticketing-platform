@@ -17,8 +17,9 @@ using TicketingPlatform.Tests.Common;
 namespace TicketingPlatform.Tests.Integration;
 
 /// <summary>
-/// The reserve against a real PostgreSQL: many users at the same time never get the same ticket, and a hold that ran
-/// out is taken by the next user. Each simulated user has its own DbContext, like separate requests. Most tests run
+/// The purchase against a real PostgreSQL: many users at the same time never get the same ticket, a hold that ran
+/// out is taken by the next user, and the payment webhook (with <see cref="FakePaymentProvider"/>) sells only what the
+/// booking still holds. Each simulated user has its own DbContext, like separate requests. Most tests run
 /// with the Redis lock down (<see cref="DatabaseOnlyLock"/>), so the database alone decides; the last one adds a real
 /// Redis in front.
 /// </summary>
@@ -31,6 +32,7 @@ public class BookingConcurrencyTests(PostgresFixture db, RedisFixture redis)
     private static readonly TicketingMetrics Metrics = new(new TestMeterFactory());
 
     private DateTime _now = StartNow;
+    private readonly FakePaymentProvider _provider = new();
 
     /// <summary>One seated section with one seat and one general admission section with 5 places, all on sale.</summary>
     private sealed record Scenario(Guid EventId, Guid SeatTicketId, Guid PistaId, IReadOnlyList<CurrentUser> Buyers);
@@ -96,21 +98,54 @@ public class BookingConcurrencyTests(PostgresFixture db, RedisFixture redis)
         public Task ReleaseAsync(IReadOnlyCollection<Guid> ticketIds, TicketLockOwner booking) => Task.CompletedTask;
     }
 
-    private BookingService CreateService(AppDbContext context, ITicketLockService? ticketLock = null)
+    private TimeProvider Clock()
     {
         var time = new Mock<TimeProvider>();
         time.Setup(t => t.GetUtcNow()).Returns(() => new DateTimeOffset(_now));
+        return time.Object;
+    }
 
-        return new BookingService(
+    private static BookingHolds Holds(AppDbContext context, ITicketLockService? ticketLock = null) =>
+        new(new BookingRepository(context), ticketLock ?? new DatabaseOnlyLock(), Metrics, NullLogger<BookingHolds>.Instance);
+
+    private BookingService CreateService(AppDbContext context, ITicketLockService? ticketLock = null) =>
+        new(
             new BookingRepository(context),
             new EventRepository(context),
             new VenueRepository(context),
             new TicketRepository(context),
-            new FakePaymentService(),
             ticketLock ?? new DatabaseOnlyLock(),
-            time.Object,
+            Holds(context, ticketLock),
+            Clock(),
             Metrics,
             NullLogger<BookingService>.Instance);
+
+    private PaymentService CreatePaymentService(AppDbContext context) =>
+        new(
+            _provider,
+            new PaymentRepository(context),
+            new BookingRepository(context),
+            Holds(context),
+            Clock(),
+            Metrics,
+            NullLogger<PaymentService>.Instance);
+
+    /// <summary>Checks the booking out and has the provider report it paid, each step in its own context.</summary>
+    private async Task<ServiceResult> PayAsync(Guid bookingId, CurrentUser buyer)
+    {
+        await using var checkoutContext = db.CreateContext();
+        var checkout = await CreatePaymentService(checkoutContext).CheckoutAsync(bookingId, buyer);
+        Assert.True(checkout.IsSuccess);
+
+        return await WebhookAsync(checkout.Data!.PaymentId);
+    }
+
+    /// <summary>A "paid" webhook for the payment, in its own context.</summary>
+    private async Task<ServiceResult> WebhookAsync(Guid paymentId)
+    {
+        await using var context = db.CreateContext();
+        return await CreatePaymentService(context).HandleWebhookAsync(
+            FakePaymentProvider.ChargeIdOf(paymentId), FakePaymentProvider.ValidSignature);
     }
 
     /// <summary>Runs one reserve per user, all released at the same moment on separate threads and contexts.</summary>
@@ -186,7 +221,7 @@ public class BookingConcurrencyTests(PostgresFixture db, RedisFixture redis)
     }
 
     [DockerFact]
-    public async Task ExpiredReservation_IsTakenByTheNextUser_AndTheFirstCanNoLongerConfirm()
+    public async Task ExpiredReservation_IsTakenByTheNextUser_AndTheFirstCanNoLongerCheckOut()
     {
         var scenario = await SeedAsync(buyers: 2);
         var (first, second) = (scenario.Buyers[0], scenario.Buyers[1]);
@@ -202,22 +237,21 @@ public class BookingConcurrencyTests(PostgresFixture db, RedisFixture redis)
         var secondBooking = await CreateService(secondContext).ReserveAsync(second, request);
         Assert.True(secondBooking.IsSuccess);
 
-        await using var confirmContext = db.CreateContext();
-        var confirm = await CreateService(confirmContext).ConfirmAsync(
-            firstBooking.Data!.Id, first,
-            new ConfirmBookingRequest { PaymentDetails = new PaymentDetailsRequest { CardNumber = "4242424242424242", HolderName = "A" } });
+        await using var checkoutContext = db.CreateContext();
+        var checkout = await CreatePaymentService(checkoutContext).CheckoutAsync(firstBooking.Data!.Id, first);
 
-        Assert.Equal(ErrorCode.BookingExpired, confirm.Error);
+        Assert.Equal(ErrorCode.BookingExpired, checkout.Error);
 
         await using var context = db.CreateContext();
         var ticket = await context.Tickets.SingleAsync(t => t.Id == scenario.SeatTicketId);
         Assert.Equal(secondBooking.Data!.Id, ticket.BookingId);
         Assert.Equal(TicketStatus.Reserved, ticket.Status);
         Assert.Equal(BookingStatus.Expired, (await context.Bookings.SingleAsync(b => b.Id == firstBooking.Data.Id)).Status);
+        Assert.False(await context.Payments.AnyAsync(p => p.BookingId == firstBooking.Data.Id));
     }
 
     [DockerFact]
-    public async Task Confirm_SellsTheTickets_AndCancel_PutsThemBackOnSale()
+    public async Task Webhook_SellsTheTickets_AndCancel_PutsThemBackOnSale()
     {
         var scenario = await SeedAsync(buyers: 2);
         var (buyer, other) = (scenario.Buyers[0], scenario.Buyers[1]);
@@ -241,18 +275,122 @@ public class BookingConcurrencyTests(PostgresFixture db, RedisFixture redis)
             other, new CreateBookingRequest { EventId = scenario.EventId, TicketIds = [scenario.SeatTicketId] });
         Assert.True(again.IsSuccess);
 
-        await using var confirmContext = db.CreateContext();
-        var confirmed = await CreateService(confirmContext).ConfirmAsync(
-            again.Data!.Id, other,
-            new ConfirmBookingRequest { PaymentDetails = new PaymentDetailsRequest { CardNumber = "4242424242424242", HolderName = "B" } });
-        Assert.Equal(BookingStatus.Confirmed, confirmed.Data!.Status);
+        Assert.True((await PayAsync(again.Data!.Id, other)).IsSuccess);
 
         await using var context = db.CreateContext();
         Assert.Equal(TicketStatus.Sold, (await context.Tickets.SingleAsync(t => t.Id == scenario.SeatTicketId)).Status);
         Assert.Equal(5, await context.Tickets.CountAsync(t => t.SectionId == scenario.PistaId && t.Status == TicketStatus.Available));
+        var booking = await context.Bookings.SingleAsync(b => b.Id == again.Data.Id);
+        Assert.Equal(BookingStatus.Confirmed, booking.Status);
+        Assert.Equal(_now, booking.ConfirmedAt);
+        Assert.Equal(PaymentStatus.Succeeded, (await context.Payments.SingleAsync(p => p.BookingId == again.Data.Id)).Status);
 
         // The cancelled booking keeps its items as history.
         Assert.Equal(3, await context.BookingItems.CountAsync(i => i.BookingId == reserved.Data.Id));
+    }
+
+    [DockerFact]
+    public async Task Webhook_DeliveredTwice_ChangesNothingTheSecondTime()
+    {
+        var scenario = await SeedAsync(buyers: 1);
+        var buyer = scenario.Buyers[0];
+
+        await using var reserveContext = db.CreateContext();
+        var reserved = await CreateService(reserveContext).ReserveAsync(
+            buyer, new CreateBookingRequest { EventId = scenario.EventId, TicketIds = [scenario.SeatTicketId] });
+
+        await using var checkoutContext = db.CreateContext();
+        var checkout = await CreatePaymentService(checkoutContext).CheckoutAsync(reserved.Data!.Id, buyer);
+        Assert.True((await WebhookAsync(checkout.Data!.PaymentId)).IsSuccess);
+
+        _now = StartNow.AddMinutes(1);
+        Assert.True((await WebhookAsync(checkout.Data.PaymentId)).IsSuccess);
+
+        await using var context = db.CreateContext();
+        var booking = await context.Bookings.SingleAsync(b => b.Id == reserved.Data.Id);
+        Assert.Equal(BookingStatus.Confirmed, booking.Status);
+        Assert.Equal(StartNow, booking.ConfirmedAt);
+    }
+
+    [DockerFact]
+    public async Task TwoCheckoutsAtOnce_ShareOnePayment()
+    {
+        var scenario = await SeedAsync(buyers: 1);
+        var buyer = scenario.Buyers[0];
+
+        await using var reserveContext = db.CreateContext();
+        var reserved = await CreateService(reserveContext).ReserveAsync(
+            buyer, new CreateBookingRequest { EventId = scenario.EventId, TicketIds = [scenario.SeatTicketId] });
+
+        using var start = new ManualResetEventSlim();
+        var checkouts = Enumerable.Range(0, 5).Select(_ => Task.Run(async () =>
+        {
+            await using var context = db.CreateContext();
+            var service = CreatePaymentService(context);
+            start.Wait();
+            return await service.CheckoutAsync(reserved.Data!.Id, buyer);
+        })).ToArray();
+        start.Set();
+        var results = await Task.WhenAll(checkouts);
+
+        Assert.All(results, r => Assert.True(r.IsSuccess, r.Error?.ToString()));
+        Assert.Single(results.Select(r => r.Data!.PaymentId).Distinct());
+        Assert.Single(results.Select(r => r.Data!.ClientSecret).Distinct());
+
+        await using var check = db.CreateContext();
+        var payment = await check.Payments.SingleAsync(p => p.BookingId == reserved.Data!.Id);
+        Assert.Equal(FakePaymentProvider.ChargeIdOf(payment.Id), payment.ProviderPaymentId);
+    }
+
+    [DockerFact]
+    public async Task LatePayment_Sells_WhenNoOneTookTheSeat()
+    {
+        var scenario = await SeedAsync(buyers: 1);
+        var buyer = scenario.Buyers[0];
+
+        await using var reserveContext = db.CreateContext();
+        var reserved = await CreateService(reserveContext).ReserveAsync(
+            buyer, new CreateBookingRequest { EventId = scenario.EventId, TicketIds = [scenario.SeatTicketId] });
+
+        await using var checkoutContext = db.CreateContext();
+        var checkout = await CreatePaymentService(checkoutContext).CheckoutAsync(reserved.Data!.Id, buyer);
+
+        // The card was confirmed in time, but the webhook arrives after the hold.
+        _now = StartNow.AddMinutes(11);
+        Assert.True((await WebhookAsync(checkout.Data!.PaymentId)).IsSuccess);
+
+        await using var context = db.CreateContext();
+        Assert.Equal(TicketStatus.Sold, (await context.Tickets.SingleAsync(t => t.Id == scenario.SeatTicketId)).Status);
+        Assert.Equal(BookingStatus.Confirmed, (await context.Bookings.SingleAsync(b => b.Id == reserved.Data.Id)).Status);
+    }
+
+    [DockerFact]
+    public async Task LatePayment_DoesNotSell_WhenAnotherUserTookTheSeat()
+    {
+        var scenario = await SeedAsync(buyers: 2);
+        var (first, second) = (scenario.Buyers[0], scenario.Buyers[1]);
+        var request = new CreateBookingRequest { EventId = scenario.EventId, TicketIds = [scenario.SeatTicketId] };
+
+        await using var firstContext = db.CreateContext();
+        var firstBooking = await CreateService(firstContext).ReserveAsync(first, request);
+
+        await using var checkoutContext = db.CreateContext();
+        var checkout = await CreatePaymentService(checkoutContext).CheckoutAsync(firstBooking.Data!.Id, first);
+
+        _now = StartNow.AddMinutes(11);
+        await using var secondContext = db.CreateContext();
+        var secondBooking = await CreateService(secondContext).ReserveAsync(second, request);
+        Assert.True(secondBooking.IsSuccess);
+
+        Assert.True((await WebhookAsync(checkout.Data!.PaymentId)).IsSuccess);
+
+        // Rolled back: the seat stays with the second user, and the payment waits for the refund (next PR).
+        await using var context = db.CreateContext();
+        var ticket = await context.Tickets.SingleAsync(t => t.Id == scenario.SeatTicketId);
+        Assert.Equal(secondBooking.Data!.Id, ticket.BookingId);
+        Assert.Equal(TicketStatus.Reserved, ticket.Status);
+        Assert.Equal(BookingStatus.Pending, (await context.Bookings.SingleAsync(b => b.Id == firstBooking.Data.Id)).Status);
+        Assert.Equal(PaymentStatus.Pending, (await context.Payments.SingleAsync(p => p.Id == checkout.Data.PaymentId)).Status);
     }
 
     [DockerFact]

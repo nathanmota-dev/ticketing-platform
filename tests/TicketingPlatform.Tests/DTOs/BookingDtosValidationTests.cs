@@ -90,15 +90,4 @@ public class BookingDtosValidationTests
         var error = Assert.Single(Validate(Pista(quantity)));
         Assert.Contains(nameof(GeneralAdmissionItem.Quantity), error.MemberNames);
     }
-
-    // ---- PaymentDetailsRequest ----
-
-    [Theory]
-    [InlineData("4242424242424242", "Maria Silva", true)]
-    [InlineData("4242", "Maria Silva", false)]
-    [InlineData("4242424242424242", "", false)]
-    public void PaymentDetails_Validation(string card, string holder, bool valid)
-    {
-        Assert.Equal(valid, Validate(new PaymentDetailsRequest { CardNumber = card, HolderName = holder }).Count == 0);
-    }
 }

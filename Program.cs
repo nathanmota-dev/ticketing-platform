@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using ticketing_platform.Common;
 using ticketing_platform.Common.Telemetry;
 using ticketing_platform.Data;
@@ -59,8 +60,18 @@ builder.Services.AddScoped<IBookingService, BookingService>();
 
 // Ticket lock in Redis, in front of the database; fails open to PostgreSQL. See Docs/eventos-e-reservas.md.
 builder.Services.AddTicketLock(builder.Configuration);
-// Fake for now: approves every charge. Stripe later.
-builder.Services.AddSingleton<IPaymentService, FakePaymentService>();
+builder.Services.AddScoped<BookingHolds>();
+
+// Payments: the rules (PaymentService) only see IPaymentProvider; Stripe is the provider. See Docs/pagamentos.md.
+builder.Services.AddOptions<StripeSettings>()
+    .BindConfiguration(StripeSettings.SectionName)
+    .Validate(settings => settings.IsValid(), "Stripe:PublishableKey (pk_), SecretKey (sk_) and WebhookSecret (whsec_) are required.")
+    .ValidateOnStart();
+builder.Services.AddSingleton<Stripe.IStripeClient>(sp =>
+    new Stripe.StripeClient(sp.GetRequiredService<IOptions<StripeSettings>>().Value.SecretKey));
+builder.Services.AddSingleton<IPaymentProvider, StripePaymentProvider>();
+builder.Services.AddScoped<IPaymentRepository, PaymentRepository>();
+builder.Services.AddScoped<IPaymentService, PaymentService>();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<IPasswordHasher, BCryptPasswordHasher>();
 

@@ -241,7 +241,6 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             booking.HasKey(b => b.Id);
             booking.Property(b => b.Status).HasConversion<string>().HasMaxLength(20);
             booking.Property(b => b.TotalAmount).HasPrecision(10, 2);
-            booking.Property(b => b.PaymentReference).HasMaxLength(100);
             booking.Property(b => b.Version).IsRowVersion();
 
             // "My bookings" lists the user's bookings, newest first.

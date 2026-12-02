@@ -6,7 +6,7 @@ namespace ticketing_platform.Services;
 
 /// <summary>
 /// Business rules for the purchase. A user reserves tickets of one published event (held for 10 minutes), then
-/// confirms with a payment or cancels. A booking is only seen and changed by its user and admins; to anyone else it
+/// pays it (<see cref="Payments.IPaymentService"/>) or cancels. A booking is only seen and changed by its user and admins; to anyone else it
 /// doesn't exist. There is no job: a pending booking whose hold ran out is marked expired when it's read or changed,
 /// and its tickets already count as free for the next reserve.
 /// </summary>
@@ -24,17 +24,8 @@ public interface IBookingService
         CurrentUser caller, CreateBookingRequest request, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Charges the booking and sells its tickets. Fails with <see cref="ErrorCode.BookingNotFound"/>,
-    /// <see cref="ErrorCode.BookingExpired"/>, <see cref="ErrorCode.InvalidBookingStatus"/>,
-    /// <see cref="ErrorCode.InvalidEventStatus"/>, <see cref="ErrorCode.PaymentDeclined"/> or
-    /// <see cref="ErrorCode.Conflict"/> (another confirm or cancel of the booking ran at the same time).
-    /// </summary>
-    Task<ServiceResult<BookingResponse>> ConfirmAsync(
-        Guid id, CurrentUser caller, ConfirmBookingRequest request, CancellationToken cancellationToken = default);
-
-    /// <summary>
     /// Cancels a pending booking and puts its tickets back on sale. A confirmed booking can't be cancelled (refunds
-    /// come with Stripe). Fails with <see cref="ErrorCode.BookingNotFound"/>, <see cref="ErrorCode.BookingExpired"/>
+    /// come later). Fails with <see cref="ErrorCode.BookingNotFound"/>, <see cref="ErrorCode.BookingExpired"/>
     /// or <see cref="ErrorCode.InvalidBookingStatus"/>.
     /// </summary>
     Task<ServiceResult<BookingResponse>> CancelAsync(Guid id, CurrentUser caller, CancellationToken cancellationToken = default);

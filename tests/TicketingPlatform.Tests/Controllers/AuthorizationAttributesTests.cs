@@ -22,7 +22,7 @@ public class AuthorizationAttributesTests
         action.GetCustomAttribute<AllowAnonymousAttribute>() is not null;
 
     [Fact]
-    public void OnlyHealthRegisterLoginAndVenueAndEventReads_ArePublic()
+    public void OnlyHealthRegisterLoginWebhookAndVenueAndEventReads_ArePublic()
     {
         var anonymous = Controllers
             .SelectMany(c => c
@@ -39,6 +39,7 @@ public class AuthorizationAttributesTests
                 $"{nameof(EventsController)}.{nameof(EventsController.GetById)}",
                 $"{nameof(EventsController)}.{nameof(EventsController.List)}",
                 $"{nameof(HealthController)}.{nameof(HealthController.Get)}",
+                $"{nameof(PaymentsController)}.{nameof(PaymentsController.StripeWebhook)}",
                 $"{nameof(TicketsController)}.{nameof(TicketsController.GetAvailability)}",
                 $"{nameof(TicketsController)}.{nameof(TicketsController.GetSectionSeats)}",
                 $"{nameof(VenuesController)}.{nameof(VenuesController.GetById)}",

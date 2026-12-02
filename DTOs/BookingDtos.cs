@@ -71,30 +71,6 @@ public sealed class GeneralAdmissionItem
 }
 
 /// <summary>
-/// Body of <c>POST /api/bookings/{id}/confirm</c>. The payment is fake for now and always approved.
-/// </summary>
-public sealed class ConfirmBookingRequest
-{
-    [Required]
-    public PaymentDetailsRequest? PaymentDetails { get; init; }
-}
-
-/// <summary>
-/// Card data. Sent straight to the payment service, never stored or logged.
-/// </summary>
-public sealed class PaymentDetailsRequest
-{
-    /// <summary>12 to 19 characters.</summary>
-    /// <example>4242424242424242</example>
-    [Required, StringLength(19, MinimumLength = 12)]
-    public string CardNumber { get; init; } = string.Empty;
-
-    /// <example>Maria Silva</example>
-    [Required, StringLength(100)]
-    public string HolderName { get; init; } = string.Empty;
-}
-
-/// <summary>
 /// Query string of <c>GET /api/bookings/me</c>.
 /// </summary>
 public sealed class BookingQuery
