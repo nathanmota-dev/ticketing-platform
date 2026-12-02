@@ -1,6 +1,6 @@
 # Eventos, ingressos e reservas (proposta)
 
-> Fase de CRUD. **Venue** (locais, setores e assentos), **Event**, **Tickets** (lotes e disponibilidade) e **Booking** (reserve, confirm, cancel e minhas compras) estão implementados. A tabela **`payments`** já existe, para a integração com o Stripe planejada em [`pagamentos.md`](pagamentos.md). As decisões em aberto estão em **Pendências**.
+> Fase de CRUD. **Venue** (locais, setores e assentos), **Event**, **Tickets** (lotes e disponibilidade) e **Booking** (reserve, checkout com Stripe, cancel e minhas compras) estão implementados. O pagamento (tabela **`payments`**, checkout e webhook do Stripe) está em [`pagamentos.md`](pagamentos.md). As decisões em aberto estão em **Pendências**.
 
 ## Resumo
 
@@ -8,7 +8,7 @@
 - **Não há entidade de artista.** O nome do artista vai no `name` e na `description` do evento. O foco do MVP é escalar a venda (cache, CDN, fila), não cobrir todo o catálogo do Ticketmaster.
 - O local é dividido em **setores**. Um setor pode ter **assentos marcados** ou ser **pista** (sem assento, só capacidade).
 - Ingresso **não tem CRUD unitário**. O organizer gera os ingressos do evento **em lotes** (1º lote, 2º lote...), a partir dos setores e assentos do local, com preço por lote. Em cada setor, só o lote atual está à venda.
-- A compra tem duas etapas: **reserve** (segura os ingressos por 10 min) e **confirm** (paga e fecha a compra).
+- A compra tem duas etapas: **reserve** (segura os ingressos por 10 min) e **checkout** (cria o pagamento no Stripe). Quem fecha a compra é o **webhook** do Stripe, quando o pagamento é aprovado.
 - A reserva fica no banco (fonte da verdade). Na frente dele, o **lock no Redis** do README (`{ticketId: userId}`, TTL de 10 min) barra a disputa pelo mesmo assento antes de chegar ao PostgreSQL. Ver **Lock no Redis**.
 
 ## Tabelas e relacionamentos
@@ -120,7 +120,6 @@ erDiagram
         numeric total_amount
         timestamptz expires_at "criação + 10 min"
         timestamptz confirmed_at
-        varchar payment_reference "id do pagamento fake; sai no PR 2 de pagamentos.md"
         timestamptz created_at
         xid xmin "concurrency token do Postgres"
     }
@@ -311,7 +310,7 @@ Se o número de linhas alteradas for menor que o número de tickets pedidos, a r
 
 Na pista o user não escolhe ticket. A API pega N tickets livres do lote atual (o de menor número com ticket livre) com `FOR UPDATE SKIP LOCKED`, para compradores simultâneos pegarem linhas diferentes em vez de fazer fila nas mesmas. Uma reserva não atravessa lotes: se o lote atual não tem a quantidade pedida, dá `409 TicketsUnavailable`.
 
-O `xmin` como concurrency token cobre os updates feitos pelo EF: um confirm e um cancel da mesma booking ao mesmo tempo não ganham os dois (`409 Conflict`).
+O `xmin` como concurrency token cobre os updates feitos pelo EF: o webhook do pagamento e um cancel da mesma booking ao mesmo tempo não ganham os dois (`409 Conflict`).
 
 O teste de concorrência (`tests/.../Integration/BookingConcurrencyTests.cs`) roda num PostgreSQL de verdade (Testcontainers): dois users reservando o mesmo assento 20 vezes seguidas (sempre 1 ganha), 10 users disputando 5 lugares de pista (nunca vende a mais) e a reserva vencida pega pelo próximo, todos com o Redis "fora do ar" para testar o banco sozinho. Um último teste põe um Redis de verdade na frente: 20 users no mesmo assento, 1 ganha e os 19 são barrados no Redis. `RedisTicketLockServiceTests` testa os scripts Lua. Sem Docker, esses testes são pulados.
 
@@ -341,7 +340,7 @@ sequenceDiagram
 - **Chave e valor:** `ticket-lock:{ticketId}` → `{userId}:{bookingId}`, com TTL igual ao hold (`Booking.HoldDuration`, 10 min). O bookingId é gerado antes do lock e vira o id da booking.
 - **Tudo ou nada:** um script Lua checa todas as chaves da reserva e só grava se nenhuma existe. O Redis executa o script inteiro sem intercalar outro comando, então dois requests nunca travam o mesmo ticket.
 - **Só o dono solta:** outro script Lua apaga a chave só se o valor for o da booking. Uma booking cujo lock expirou não apaga o lock de quem pegou o ticket depois.
-- **Quando solta:** quando a reserva não chega ao commit (erro de validação, conflito no banco, exceção), no cancel, na expiração detectada pela API e no confirm (o ticket vira `sold` e o banco já o recusa). Pagamento recusado mantém o lock: a booking continua `pending`. A expiração em lote do `GET /api/bookings/me` não mexe no Redis, porque a chave expira sozinha junto com o `reserved_until`.
+- **Quando solta:** quando a reserva não chega ao commit (erro de validação, conflito no banco, exceção), no cancel, na expiração detectada pela API e no webhook do pagamento aprovado (o ticket vira `sold` e o banco já o recusa). Pagamento recusado mantém o lock: a booking continua `pending`. A expiração em lote do `GET /api/bookings/me` não mexe no Redis, porque a chave expira sozinha junto com o `reserved_until`.
 - **O PostgreSQL continua decidindo.** O lock só filtra. Se o Redis cair, reiniciar ou perder uma chave, o update condicional ainda impede venda duplicada.
 - **Fail-open:** com o Redis fora do ar, o lock responde `Unavailable`, a reserva segue só com o banco e a API loga um warning e conta `ticketing.ticket_lock.unavailable`. A conexão usa `AbortOnConnectFail = false` (a API sobe sem Redis), `BacklogPolicy.FailFast` (desconectado, o comando falha na hora em vez de esperar na fila até o timeout) e timeouts de 500 ms para um Redis que trava. Medido localmente: com o Redis parado a reserva levou ~30 ms; sem o `FailFast`, ~0,8 s. Quando o Redis volta, a conexão se refaz sozinha.
 - **Pista fica fora.** Lá o user pede uma quantidade e o banco escolhe as linhas com `SKIP LOCKED`, então não existe ticketId para travar antes do banco.
@@ -359,12 +358,12 @@ sequenceDiagram
 
 | Status | Quando |
 |---|---|
-| `pending` | reservada, esperando o confirm até `expires_at` |
+| `pending` | reservada, esperando o pagamento até `expires_at` |
 | `confirmed` | pagamento aprovado. Os tickets viram `sold` |
 | `cancelled` | o user cancelou. Os tickets voltam a `available` |
-| `expired` | passou do `expires_at` sem confirm |
+| `expired` | passou do `expires_at` sem pagamento |
 
-Como não há job, uma booking `pending` vencida é marcada `expired` (e os tickets que ela ainda segura voltam a `available`) quando alguém a lê, confirma, cancela ou lista as próprias compras.
+Como não há job, uma booking `pending` vencida é marcada `expired` (e os tickets que ela ainda segura voltam a `available`) quando alguém a lê, faz o checkout, cancela ou lista as próprias compras.
 
 **Reserve** (`POST /api/bookings`):
 
@@ -383,7 +382,7 @@ Como não há job, uma booking `pending` vencida é marcada `expired` (e os tick
 
 **Quem vê a booking:** só o dono e o admin. Para os outros, a booking não existe (`404 BookingNotFound`, não `403`), porque ela é privada.
 
-**Cancel:** só de booking `pending`. Booking `confirmed` não se cancela agora (reembolso entra com o Stripe).
+**Cancel:** só de booking `pending`. Booking `confirmed` não se cancela agora (o reembolso entra depois, ver [`pagamentos.md`](pagamentos.md#pendências)).
 
 Erros:
 
@@ -394,15 +393,17 @@ Erros:
 | Ticket que não existe, de outro evento, de pista, ou de lote que ainda não abriu; setor de `generalAdmission` que não é pista do local | `400 InvalidTickets` |
 | Algum ticket já está preso, ou a pista não tem a quantidade no lote atual | `409 TicketsUnavailable` |
 | Booking de outro user ou inexistente | `404 BookingNotFound` |
-| Confirm/cancel depois do `expires_at` | `409 BookingExpired` |
-| Confirm/cancel de booking que não está `pending` | `409 InvalidBookingStatus` |
-| Confirm com o evento cancelado no meio | `409 InvalidEventStatus` |
-| Confirm e cancel da mesma booking ao mesmo tempo | `409 Conflict` |
-| Pagamento recusado | `402 PaymentDeclined` |
+| Checkout/cancel depois do `expires_at` | `409 BookingExpired` |
+| Checkout/cancel de booking que não está `pending` | `409 InvalidBookingStatus` |
+| Checkout com o evento cancelado no meio | `409 InvalidEventStatus` |
+| Checkout de booking com total abaixo de R$ 0,50 | `409 BookingBelowMinimumCharge` |
+| Checkout com menos de 1 min de hold | `409 HoldTooShort` |
+| Stripe fora do ar no checkout | `502 PaymentProviderUnavailable` |
+| Webhook com assinatura inválida | `400 InvalidWebhookSignature` |
 
 ### `payments`
 
-Cada tentativa de pagamento de uma booking no Stripe (um PaymentIntent). A tabela existe desde o PR 1 de [`pagamentos.md`](pagamentos.md), mas só passa a ser usada no PR 2, quando o checkout substitui o `confirm` fake.
+Cada tentativa de pagamento de uma booking no Stripe (um PaymentIntent). Criada pelo checkout e fechada pelo webhook (ver [`pagamentos.md`](pagamentos.md)).
 
 - Uma booking pode ter **vários** payments ao longo do tempo (histórico), mas **no máximo um ativo** (`pending` ou `succeeded`). Quem garante é o índice único parcial `ix_payments_booking_id_active` (`booking_id WHERE status IN ('Pending', 'Succeeded')`): dois checkouts da mesma booking ao mesmo tempo não criam dois.
 - **`id`**: é a idempotency key do Stripe. O payment é gravado antes de chamar o Stripe, então um retry devolve o mesmo PaymentIntent em vez de criar outro.
@@ -421,32 +422,15 @@ Cada tentativa de pagamento de uma booking no Stripe (um PaymentIntent). A tabel
 
 ## Fluxo de compra
 
-> Este é o fluxo com o pagamento fake. No PR 2 de [`pagamentos.md`](pagamentos.md#fluxo-alvo-depois-do-pr-2), o `confirm` vira checkout + webhook do Stripe.
+O fluxo completo, com o diagrama, está em [`pagamentos.md`](pagamentos.md#fluxo-de-compra). Resumo:
 
-```mermaid
-sequenceDiagram
-    participant C as Client
-    participant A as API
-    participant DB as PostgreSQL
-    participant P as IPaymentService (fake)
+1. `POST /api/bookings` reserva os tickets por 10 min (booking `pending`).
+2. `POST /api/bookings/{id}/checkout` cria o payment e o PaymentIntent no Stripe e devolve o `clientSecret`.
+3. O front paga direto no Stripe (cartão ou Pix). O cartão **nunca passa pela API**.
+4. O webhook `payment_intent.succeeded` vende os tickets e confirma a booking, numa transação.
+5. O front consulta `GET /api/bookings/{id}` até ver `confirmed`.
 
-    C->>A: POST /api/bookings { ticketIds }
-    A->>DB: cria booking pending (expires_at = agora + 10 min)
-    A->>DB: UPDATE tickets condicional (tudo ou nada)
-    A-->>C: 201 booking pending
-
-    C->>A: POST /api/bookings/{id}/confirm { paymentDetails }
-    A->>DB: booking é do user, está pending e não venceu?
-    A->>DB: tickets sold (trava as linhas até o commit)
-    A->>P: cobra total_amount
-    P-->>A: aprovado (payment_reference)
-    A->>DB: booking confirmed, commit
-    A-->>C: 200 booking confirmed
-```
-
-- O `userId` **nunca vai no body**. Ele vem da sessão (cookie). Assim um user não reserva nem confirma em nome de outro.
-- O `paymentDetails` vai direto para o `IPaymentService` e **nunca é salvo** nem logado. Hoje o service é fake (`FakePaymentService`) e sempre aprova. Depois vira Stripe.
-- Os tickets viram `sold` antes da cobrança, na mesma transação: se a cobrança for recusada, tudo volta.
+- O `userId` **nunca vai no body**. Ele vem da sessão (cookie). Assim um user não reserva nem paga em nome de outro.
 
 ## Endpoints
 
@@ -461,8 +445,9 @@ sequenceDiagram
 | `POST /api/events/{id}/tickets` (gera um lote por setor) | organizer dono, admin |
 | `GET /api/events/{id}/tickets` (disponibilidade por setor e lote), `GET /api/events/{id}/tickets/sections/{sectionId}` (mapa de assentos) | qualquer um |
 | `POST /api/bookings` (reserve) | user logado |
-| `POST /api/bookings/{id}/confirm`, `POST /api/bookings/{id}/cancel`, `GET /api/bookings/{id}` | dono da booking, admin |
+| `POST /api/bookings/{id}/checkout`, `POST /api/bookings/{id}/cancel`, `GET /api/bookings/{id}` | dono da booking, admin |
 | `GET /api/bookings/me` (minhas compras, paginado, filtro `status`) | user logado |
+| `POST /api/payments/stripe/webhook` | anônimo, com a assinatura do Stripe |
 
 - As rotas de leitura pública precisam de `[AllowAnonymous]`, por causa da fallback policy (ver `Docs/roles-e-autorizacao.md`). O `AuthorizationAttributesTests` precisa ser atualizado junto.
 - "Organizer dono" não cabe em atributo. A policy `AdminOrOrganizer` barra os outros roles, e o service compara o dono (`venues.created_by_id`, `events.organizer_id`) com o user logado (`CurrentUser.CanManage`).
@@ -483,10 +468,10 @@ sequenceDiagram
 1. ~~**Venue**~~ (com setores e assentos): feito.
 2. ~~**Event**~~ (status, organizer dono, listagem pública paginada): feito.
 3. ~~**Tickets**~~ (lotes e disponibilidade): feito.
-4. ~~**Booking**~~ (reserve, confirm com pagamento fake, cancel, minhas compras e teste de concorrência): feito.
+4. ~~**Booking**~~ (reserve, cancel, minhas compras e teste de concorrência): feito.
 5. **Pagamentos (Stripe)**, em 3 PRs (ver [`pagamentos.md`](pagamentos.md)):
    1. ~~Tabela `payments` e preço mínimo do ticket~~: feito.
-   2. Caminho feliz: checkout, webhook `succeeded` e idempotência.
+   2. ~~Caminho feliz: checkout, webhook `succeeded` e idempotência~~: feito.
    3. Caminho triste: recusa, cancel e expiração cancelando o PI, estorno do pagamento atrasado.
 
 ## Decisões

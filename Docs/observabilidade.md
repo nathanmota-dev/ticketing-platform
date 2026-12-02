@@ -161,7 +161,8 @@ Configuração em `Common/Telemetry/TelemetryExtensions.cs`, chamada no `Program
 | `ticketing_bookings_tickets_reserved_total` | Soma os ingressos dessas reservas. |
 | `ticketing_bookings_reserve_conflicts_total` | Reserva recusada com `TicketsUnavailable`, porque outro usuário pegou os ingressos antes. É o termômetro da disputa por ingressos. |
 | `ticketing_bookings_confirmed_total` | Reserva paga e confirmada. |
-| `ticketing_bookings_payment_declined_total` | Pagamento recusado na confirmação. |
+| `ticketing_payments_created_total` | Pagamentos criados no Stripe pelo checkout. |
+| `ticketing_payments_succeeded_total` | Pagamentos confirmados pelo webhook. |
 | `ticketing_bookings_cancelled_total` | Reserva cancelada pelo usuário. |
 | `ticketing_bookings_expired_total` | Reserva cujo prazo de 10 min acabou. A expiração é preguiçosa (acontece quando alguém lê a reserva), então o contador sobe nessa hora. |
 | `ticketing_ticket_lock_conflicts_total` | Reserva barrada pelo lock no Redis, antes do banco. Também conta em `reserve_conflicts`; a razão entre os dois mostra quanto da disputa o Redis segura. |
