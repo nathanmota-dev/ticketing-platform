@@ -1,3 +1,4 @@
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Extensions.Options;
@@ -9,20 +10,89 @@ namespace TicketingPlatform.Tests.Services.Payments;
 
 /// <summary>
 /// The webhook verification and translation, with a signature built here the way Stripe builds it (HMAC-SHA256 of
-/// <c>{timestamp}.{body}</c> with the webhook secret). Calls to the Stripe API aren't tested here: they need a network.
+/// <c>{timestamp}.{body}</c> with the webhook secret). Calls to the Stripe API go through a mocked
+/// <see cref="IStripeClient"/>, so they need no network.
 /// </summary>
 public class StripePaymentProviderTests
 {
     private const string WebhookSecret = "whsec_test_secret";
 
-    private readonly StripePaymentProvider _provider = new(
-        Mock.Of<IStripeClient>(),
+    private readonly Mock<IStripeClient> _client = new();
+    private readonly StripePaymentProvider _provider;
+
+    public StripePaymentProviderTests() => _provider = new StripePaymentProvider(
+        _client.Object,
         Options.Create(new StripeSettings
         {
             PublishableKey = "pk_test_123",
             SecretKey = "sk_test_123",
             WebhookSecret = WebhookSecret
         }));
+
+    private static PaymentIntent Intent(string status) =>
+        new() { Id = "pi_123", ClientSecret = "pi_123_secret", Status = status, Amount = 55000, Currency = "brl" };
+
+    private void GivenCancelAnswers(Func<Task<PaymentIntent>> answer) =>
+        _client
+            .Setup(c => c.RequestAsync<PaymentIntent>(
+                HttpMethod.Post, "/v1/payment_intents/pi_123/cancel", It.IsAny<BaseOptions>(), It.IsAny<RequestOptions>(),
+                It.IsAny<CancellationToken>()))
+            .Returns(answer);
+
+    private void GivenIntent(PaymentIntent intent) =>
+        _client
+            .Setup(c => c.RequestAsync<PaymentIntent>(
+                HttpMethod.Get, "/v1/payment_intents/pi_123", It.IsAny<BaseOptions>(), It.IsAny<RequestOptions>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(intent);
+
+    private static StripeException StripeError(HttpStatusCode status, string? code = null) =>
+        new(status, new StripeError { Code = code }, "error");
+
+    // ---- CancelChargeAsync ----
+
+    [Fact]
+    public async Task CancelCharge_ReturnsTheCancelledCharge()
+    {
+        GivenCancelAnswers(() => Task.FromResult(Intent("canceled")));
+
+        var charge = await _provider.CancelChargeAsync("pi_123");
+
+        Assert.Equal(ChargeStatus.Cancelled, charge.Status);
+        Assert.Equal(550m, charge.Amount);
+    }
+
+    [Theory]
+    [InlineData("succeeded", ChargeStatus.Succeeded)]
+    [InlineData("processing", ChargeStatus.Pending)]
+    [InlineData("canceled", ChargeStatus.Cancelled)]
+    public async Task CancelCharge_ReadsTheRealStatus_WhenStripeRefusesTheCancel(string status, ChargeStatus expected)
+    {
+        GivenCancelAnswers(() => throw StripeError(HttpStatusCode.BadRequest, "payment_intent_unexpected_state"));
+        GivenIntent(Intent(status));
+
+        var charge = await _provider.CancelChargeAsync("pi_123");
+
+        Assert.Equal(expected, charge.Status);
+    }
+
+    [Fact]
+    public async Task CancelCharge_ThrowsPaymentProviderException_WhenStripeIsDown()
+    {
+        GivenCancelAnswers(() => throw StripeError(HttpStatusCode.ServiceUnavailable));
+
+        await Assert.ThrowsAsync<PaymentProviderException>(() => _provider.CancelChargeAsync("pi_123"));
+    }
+
+    [Fact]
+    public async Task CancelCharge_LetsOtherClientErrorsThrough()
+    {
+        GivenCancelAnswers(() => throw StripeError(HttpStatusCode.NotFound, "resource_missing"));
+
+        await Assert.ThrowsAsync<StripeException>(() => _provider.CancelChargeAsync("pi_123"));
+    }
+
+    // ---- ParseWebhook ----
 
     private static string Sign(string payload, string secret = WebhookSecret)
     {

@@ -12,6 +12,11 @@ public sealed class PaymentRepository(AppDbContext dbContext) : IPaymentReposito
     // How the statuses are stored (HasConversion<string>), for the SQL updates.
     private static readonly string Pending = nameof(PaymentStatus.Pending);
     private static readonly string Succeeded = nameof(PaymentStatus.Succeeded);
+    private static readonly string Cancelled = nameof(PaymentStatus.Cancelled);
+    private static readonly string Refunded = nameof(PaymentStatus.Refunded);
+
+    /// <summary>The longest <c>last_error</c> kept (the column's length).</summary>
+    private const int MaxErrorLength = 500;
 
     public Task<Payment?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default) =>
         dbContext.Payments.FirstOrDefaultAsync(p => p.Id == id, cancellationToken);
@@ -51,6 +56,36 @@ public sealed class PaymentRepository(AppDbContext dbContext) : IPaymentReposito
              WHERE id = {paymentId} AND status = {Pending}
              """,
             cancellationToken) == 1;
+
+    public async Task<bool> MarkCancelledAsync(Guid paymentId, DateTime now, CancellationToken cancellationToken = default) =>
+        await dbContext.Database.ExecuteSqlAsync(
+            $"""
+             UPDATE payments
+             SET status = {Cancelled}, updated_at = {now}
+             WHERE id = {paymentId} AND status = {Pending}
+             """,
+            cancellationToken) == 1;
+
+    public async Task<bool> MarkRefundedAsync(Guid paymentId, DateTime now, CancellationToken cancellationToken = default) =>
+        await dbContext.Database.ExecuteSqlAsync(
+            $"""
+             UPDATE payments
+             SET status = {Refunded}, updated_at = {now}
+             WHERE id = {paymentId} AND status IN ({Pending}, {Cancelled})
+             """,
+            cancellationToken) == 1;
+
+    public Task SetLastErrorAsync(Guid paymentId, string? error, DateTime now, CancellationToken cancellationToken = default)
+    {
+        var lastError = error is { Length: > MaxErrorLength } ? error[..MaxErrorLength] : error;
+        return dbContext.Database.ExecuteSqlAsync(
+            $"""
+             UPDATE payments
+             SET last_error = {lastError}, updated_at = {now}
+             WHERE id = {paymentId} AND status = {Pending}
+             """,
+            cancellationToken);
+    }
 
     public Task SetProviderIdAsync(
         Guid paymentId, string providerPaymentId, DateTime now, CancellationToken cancellationToken = default) =>

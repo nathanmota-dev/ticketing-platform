@@ -22,6 +22,13 @@ public interface IPaymentProvider
     /// <summary>Gets a charge by the provider's id.</summary>
     Task<Charge> GetChargeAsync(string providerChargeId, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Cancels a charge so it can't be paid anymore, and returns where it ends up. A charge that was already paid,
+    /// is being processed or was already cancelled isn't an error: the result says which
+    /// (<see cref="ChargeStatus.Succeeded"/>, <see cref="ChargeStatus.Pending"/> or <see cref="ChargeStatus.Cancelled"/>).
+    /// </summary>
+    Task<Charge> CancelChargeAsync(string providerChargeId, CancellationToken cancellationToken = default);
+
     /// <summary>Gives a paid charge back. Idempotent by <see cref="RefundInput.PaymentId"/>.</summary>
     Task<Refund> RefundAsync(RefundInput input, CancellationToken cancellationToken = default);
 

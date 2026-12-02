@@ -24,9 +24,11 @@ public interface IBookingService
         CurrentUser caller, CreateBookingRequest request, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Cancels a pending booking and puts its tickets back on sale. A confirmed booking can't be cancelled (refunds
-    /// come later). Fails with <see cref="ErrorCode.BookingNotFound"/>, <see cref="ErrorCode.BookingExpired"/>
-    /// or <see cref="ErrorCode.InvalidBookingStatus"/>.
+    /// Cancels a pending booking and puts its tickets back on sale, after cancelling its pending payment at the
+    /// provider. A confirmed booking can't be cancelled (refunds come later). Fails with
+    /// <see cref="ErrorCode.BookingNotFound"/>, <see cref="ErrorCode.BookingExpired"/>,
+    /// <see cref="ErrorCode.InvalidBookingStatus"/>, <see cref="ErrorCode.PaymentInProgress"/> (the charge was already
+    /// paid: the webhook confirms the booking) or <see cref="ErrorCode.PaymentProviderUnavailable"/>.
     /// </summary>
     Task<ServiceResult<BookingResponse>> CancelAsync(Guid id, CurrentUser caller, CancellationToken cancellationToken = default);
 

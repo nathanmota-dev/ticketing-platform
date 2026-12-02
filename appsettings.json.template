@@ -13,6 +13,9 @@
   "Auth": {
     "SessionLifetime": "3.00:00:00"
   },
+  "Bookings": {
+    "HoldMinutes": 10
+  },
   "Tickets": {
     "MinPrice": 1.00
   },

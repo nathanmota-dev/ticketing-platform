@@ -77,19 +77,22 @@ public sealed class BookingsController(IBookingService bookingService, IPaymentS
     }
 
     /// <summary>
-    /// Cancels a pending booking and puts its tickets back on sale. A confirmed booking can't be cancelled.
+    /// Cancels a pending booking and puts its tickets back on sale. Its pending payment is cancelled at Stripe first, so
+    /// it can't be paid anymore. A confirmed booking can't be cancelled.
     /// </summary>
     /// <param name="id">Booking id.</param>
     /// <param name="cancellationToken"></param>
     /// <response code="200">The cancelled booking.</response>
     /// <response code="401">Not logged in (<c>Unauthorized</c>).</response>
     /// <response code="404">No booking with this id, or it belongs to another user (<c>BookingNotFound</c>).</response>
-    /// <response code="409">The booking expired (<c>BookingExpired</c>), isn't pending (<c>InvalidBookingStatus</c>), or another confirm or cancel ran at the same time (<c>Conflict</c>).</response>
+    /// <response code="409">The booking expired (<c>BookingExpired</c>), isn't pending (<c>InvalidBookingStatus</c>), was already paid at Stripe and is being confirmed (<c>PaymentInProgress</c>), or another confirm or cancel ran at the same time (<c>Conflict</c>).</response>
+    /// <response code="502">Stripe couldn't cancel the payment; the booking wasn't cancelled. Try again (<c>PaymentProviderUnavailable</c>).</response>
     [HttpPost("{id:guid}/cancel")]
     [ProducesResponseType<BookingResponse>(StatusCodes.Status200OK)]
     [ProducesResponseType<ErrorResponse>(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType<ErrorResponse>(StatusCodes.Status404NotFound)]
     [ProducesResponseType<ErrorResponse>(StatusCodes.Status409Conflict)]
+    [ProducesResponseType<ErrorResponse>(StatusCodes.Status502BadGateway)]
     public async Task<ActionResult<BookingResponse>> Cancel(Guid id, CancellationToken cancellationToken)
     {
         if (SessionClaims.GetCurrentUser(User) is not { } caller)

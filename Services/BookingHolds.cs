@@ -2,16 +2,34 @@ using ticketing_platform.Common.Telemetry;
 using ticketing_platform.Models;
 using ticketing_platform.Repositories;
 using ticketing_platform.Services.Locking;
+using ticketing_platform.Services.Payments;
 using ticketing_platform.Services.Security;
 
 namespace ticketing_platform.Services;
 
+/// <summary>How cancelling a booking's pending payment at the provider went.</summary>
+public enum PaymentCancelOutcome
+{
+    /// <summary>Nothing is left to pay: the charge was cancelled, or the booking had no pending payment.</summary>
+    Cancelled,
+
+    /// <summary>The charge was already paid (or is being processed): the provider's webhook confirms the booking.</summary>
+    InProgress,
+
+    /// <summary>The provider couldn't be reached; the payment is still pending.</summary>
+    ProviderUnavailable
+}
+
 /// <summary>
-/// What the booking and payment services share about a booking's hold: who can see it, the lazy expiration, and
-/// putting its tickets back on sale. One place, so the checkout and the webhook follow the same rules as the cancel.
+/// What the booking and payment services share about a booking's hold: who can see it, the lazy expiration, putting
+/// its tickets back on sale, and cancelling its pending payment at the provider. One place, so the checkout and the
+/// webhook follow the same rules as the cancel. It talks to the provider itself, because <c>PaymentService</c> already
+/// depends on it.
 /// </summary>
 public sealed class BookingHolds(
     IBookingRepository bookingRepository,
+    IPaymentRepository paymentRepository,
+    IPaymentProvider provider,
     ITicketLockService ticketLock,
     TicketingMetrics metrics,
     ILogger<BookingHolds> logger)
@@ -23,7 +41,11 @@ public sealed class BookingHolds(
         return booking is not null && caller.CanManage(booking.UserId) ? booking : null;
     }
 
-    /// <summary>Marks a pending booking whose hold ran out as expired and frees its tickets. Returns whether it did.</summary>
+    /// <summary>
+    /// Marks a pending booking whose hold ran out as expired and frees its tickets, after cancelling its pending
+    /// payment at the provider (best effort). Returns whether it expired: a booking whose charge was already paid isn't
+    /// expired, so the webhook can still sell it (or refund it, if someone took the tickets).
+    /// </summary>
     public async Task<bool> ExpireIfDueAsync(Booking booking, DateTime now, CancellationToken cancellationToken)
     {
         if (!booking.IsDue(now))
@@ -31,10 +53,67 @@ public sealed class BookingHolds(
             return false;
         }
 
+        // Before the tickets go back on sale, so nobody pays for a booking that's gone. When the provider is down, the
+        // booking expires anyway: if that charge gets paid, the webhook refunds it.
+        if (await CancelPaymentAsync(booking, now, cancellationToken) == PaymentCancelOutcome.InProgress)
+        {
+            logger.LogInformation("Booking {BookingId} is due but its payment is already paid; left to the webhook",
+                booking.Id);
+            return false;
+        }
+
         await ReleaseAsync(booking, BookingStatus.Expired, cancellationToken);
         metrics.BookingExpired();
         logger.LogInformation("Booking {BookingId} expired", booking.Id);
         return true;
+    }
+
+    /// <summary>
+    /// Cancels the booking's pending payment: first the charge at the provider, then the payment row (pending to
+    /// cancelled). Runs outside any transaction (it's an HTTP call). A payment whose charge was never recorded (the
+    /// checkout failed half way) is only cancelled here; if that charge gets paid, the webhook refunds it.
+    /// </summary>
+    public async Task<PaymentCancelOutcome> CancelPaymentAsync(
+        Booking booking, DateTime now, CancellationToken cancellationToken)
+    {
+        var payment = await paymentRepository.GetActiveForBookingAsync(booking.Id, cancellationToken);
+        if (payment is null || payment.Status != PaymentStatus.Pending)
+        {
+            return payment?.Status == PaymentStatus.Succeeded
+                ? PaymentCancelOutcome.InProgress
+                : PaymentCancelOutcome.Cancelled;
+        }
+
+        if (payment.ProviderPaymentId is not null)
+        {
+            Charge charge;
+            try
+            {
+                charge = await provider.CancelChargeAsync(payment.ProviderPaymentId, cancellationToken);
+            }
+            catch (PaymentProviderException e)
+            {
+                logger.LogWarning(e, "Payment provider {Provider} failed to cancel payment {PaymentId} of booking {BookingId}",
+                    provider.Name, payment.Id, booking.Id);
+                return PaymentCancelOutcome.ProviderUnavailable;
+            }
+
+            if (charge.Status != ChargeStatus.Cancelled)
+            {
+                logger.LogInformation(
+                    "Payment {PaymentId} of booking {BookingId} can't be cancelled: the charge is {ChargeStatus}",
+                    payment.Id, booking.Id, charge.Status);
+                return PaymentCancelOutcome.InProgress;
+            }
+        }
+
+        if (await paymentRepository.MarkCancelledAsync(payment.Id, now, cancellationToken))
+        {
+            metrics.PaymentCancelled();
+            logger.LogInformation("Payment {PaymentId} of booking {BookingId} cancelled", payment.Id, booking.Id);
+        }
+
+        return PaymentCancelOutcome.Cancelled;
     }
 
     /// <summary>Puts the tickets the booking still holds back on sale and moves it to <paramref name="status"/>.</summary>

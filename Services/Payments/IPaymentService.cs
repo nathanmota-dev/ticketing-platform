@@ -24,9 +24,12 @@ public interface IPaymentService
 
     /// <summary>
     /// Handles a webhook from the provider. A paid charge marks the payment succeeded, sells the booking's tickets and
-    /// confirms it, in one transaction. Events it doesn't handle, unknown charges and repeated deliveries succeed
+    /// confirms it, in one transaction; when the booking doesn't hold its tickets anymore (or the payment was
+    /// cancelled), the charge is refunded and the payment marked refunded. A declined attempt records its error, and a
+    /// cancelled charge cancels the payment. Events it doesn't handle, unknown charges and repeated deliveries succeed
     /// without changes, so the provider stops sending them. Fails with
-    /// <see cref="ErrorCode.InvalidWebhookSignature"/>.
+    /// <see cref="ErrorCode.InvalidWebhookSignature"/> or <see cref="ErrorCode.PaymentProviderUnavailable"/> (a
+    /// refund failed: the provider sends the event again).
     /// </summary>
     Task<ServiceResult> HandleWebhookAsync(string payload, string signature, CancellationToken cancellationToken = default);
 }

@@ -13,6 +13,9 @@ public sealed class StripePaymentProvider(IStripeClient client, IOptions<StripeS
     private const string BookingIdKey = "bookingId";
     private const string PaymentIdKey = "paymentId";
 
+    /// <summary>Stripe's error when a PaymentIntent's status doesn't allow the call (cancelling a paid one).</summary>
+    private const string UnexpectedStateCode = "payment_intent_unexpected_state";
+
     private readonly StripeSettings _settings = options.Value;
     private readonly PaymentIntentService _paymentIntents = new(client);
     private readonly RefundService _refunds = new(client);
@@ -53,6 +56,20 @@ public sealed class StripePaymentProvider(IStripeClient client, IOptions<StripeS
         CallAsync(async () =>
             ToCharge(await _paymentIntents.GetAsync(providerChargeId, cancellationToken: cancellationToken)),
             cancellationToken);
+
+    public Task<Charge> CancelChargeAsync(string providerChargeId, CancellationToken cancellationToken = default) =>
+        CallAsync(async () =>
+        {
+            try
+            {
+                return ToCharge(await _paymentIntents.CancelAsync(providerChargeId, cancellationToken: cancellationToken));
+            }
+            catch (StripeException e) when (e.StripeError?.Code == UnexpectedStateCode)
+            {
+                // Already succeeded, processing or canceled: Stripe refuses the cancel. Read where it really is.
+                return ToCharge(await _paymentIntents.GetAsync(providerChargeId, cancellationToken: cancellationToken));
+            }
+        }, cancellationToken);
 
     public Task<Payments.Refund> RefundAsync(RefundInput input, CancellationToken cancellationToken = default) =>
         CallAsync(async () =>
