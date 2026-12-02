@@ -1,6 +1,6 @@
 # Eventos, ingressos e reservas (proposta)
 
-> Fase de CRUD. **Venue** (locais, setores e assentos), **Event**, **Tickets** (lotes e disponibilidade) e **Booking** (reserve, confirm, cancel e minhas compras) estão implementados. As decisões em aberto estão em **Pendências**.
+> Fase de CRUD. **Venue** (locais, setores e assentos), **Event**, **Tickets** (lotes e disponibilidade) e **Booking** (reserve, confirm, cancel e minhas compras) estão implementados. A tabela **`payments`** já existe, para a integração com o Stripe planejada em [`pagamentos.md`](pagamentos.md). As decisões em aberto estão em **Pendências**.
 
 ## Resumo
 
@@ -35,6 +35,7 @@ erDiagram
     bookings ||--|{ booking_items : "tem"
     tickets ||--o{ booking_items : "aparece em"
     bookings |o--o{ tickets : "segura agora"
+    bookings ||--o{ payments : "pagamentos (no máximo 1 ativo)"
 
     users {
         uuid id PK
@@ -119,7 +120,7 @@ erDiagram
         numeric total_amount
         timestamptz expires_at "criação + 10 min"
         timestamptz confirmed_at
-        varchar payment_reference "id do pagamento (fake agora, Stripe depois)"
+        varchar payment_reference "id do pagamento fake; sai no PR 2 de pagamentos.md"
         timestamptz created_at
         xid xmin "concurrency token do Postgres"
     }
@@ -128,6 +129,19 @@ erDiagram
         uuid booking_id PK, FK
         uuid ticket_id PK, FK
         numeric price "preço no momento da reserva"
+    }
+
+    payments {
+        uuid id PK "também a idempotency key no Stripe"
+        uuid booking_id FK
+        varchar provider_payment_id UK "pi_... do Stripe, null até o Stripe responder"
+        numeric amount "total da booking no checkout"
+        varchar currency "brl"
+        varchar status "pending | succeeded | cancelled | refunded"
+        varchar last_error "motivo da última recusa"
+        timestamptz created_at
+        timestamptz updated_at
+        xid xmin "concurrency token do Postgres"
     }
 ```
 
@@ -248,7 +262,7 @@ Cada item do body cria **um lote novo** no setor, numerado em sequência (1, 2, 
 
 - Setor `general_admission`: `quantity` tickets sem `seat_id`. Sem `quantity`, pega tudo o que falta. A soma dos lotes não passa da `capacity` do setor.
 - Setor `seated`: **um ticket por assento** que ainda não tem ticket no evento, com `seat_id` preenchido. O `rows` opcional limita às fileiras dadas (sem diferenciar maiúsculas). Sem `rows`, pega todas.
-- O `price` é por lote (0 a 1.000.000, até 2 casas), mas fica gravado em cada ticket.
+- O `price` é por lote, do mínimo configurável (`Tickets:MinPrice`, padrão R$ 1,00) a 1.000.000, com até 2 casas, mas fica gravado em cada ticket. Abaixo do mínimo, `400 InvalidParameters` no campo `price`.
 - Pode gerar com o evento `draft` ou `published` (lote novo durante a venda), nunca `cancelled` nem depois do início.
 
 **Só o lote atual vende.** Em cada setor, o lote à venda é o de menor número que ainda tem ticket `available`. O próximo abre quando ele esgota. Para vender fileiras com preços diferentes ao mesmo tempo, cadastre-as como setores diferentes no local. A disponibilidade já calcula o lote atual; o reserve (PR de Booking) aplica a regra.
@@ -333,7 +347,7 @@ sequenceDiagram
 - **Pista fica fora.** Lá o user pede uma quantidade e o banco escolhe as linhas com `SKIP LOCKED`, então não existe ticketId para travar antes do banco.
 - **Pior caso do lock:** uma chave que sobra (soltar falhou) bloqueia o assento com `409` até o TTL, no máximo 10 min, mesmo que o banco o mostre livre.
 - **Redis Cluster:** os scripts usam várias chaves de uma vez, o que exige um nó só (o caso do docker-compose). Num cluster, as chaves de uma reserva precisariam de um hash tag para cair no mesmo slot.
-- **Stripe (próxima task):** o TTL expirar não dispara nada; quem libera o ticket é o `reserved_until`. O pagamento que chegar depois dos 10 min vai precisar de estorno ou recusa no webhook.
+- **Stripe:** o TTL expirar não dispara nada; quem libera o ticket é o `reserved_until`. O pagamento que chegar depois dos 10 min vende se o ticket ainda estiver com a booking, senão é estornado (ver [`pagamentos.md`](pagamentos.md#pagamento-atrasado-vende-se-o-ticket-ainda-está-com-a-booking)).
 
 ### `bookings` e `booking_items`
 
@@ -386,7 +400,28 @@ Erros:
 | Confirm e cancel da mesma booking ao mesmo tempo | `409 Conflict` |
 | Pagamento recusado | `402 PaymentDeclined` |
 
+### `payments`
+
+Cada tentativa de pagamento de uma booking no Stripe (um PaymentIntent). A tabela existe desde o PR 1 de [`pagamentos.md`](pagamentos.md), mas só passa a ser usada no PR 2, quando o checkout substitui o `confirm` fake.
+
+- Uma booking pode ter **vários** payments ao longo do tempo (histórico), mas **no máximo um ativo** (`pending` ou `succeeded`). Quem garante é o índice único parcial `ix_payments_booking_id_active` (`booking_id WHERE status IN ('Pending', 'Succeeded')`): dois checkouts da mesma booking ao mesmo tempo não criam dois.
+- **`id`**: é a idempotency key do Stripe. O payment é gravado antes de chamar o Stripe, então um retry devolve o mesmo PaymentIntent em vez de criar outro.
+- **`provider_payment_id`**: o `pi_...`, único. O webhook acha o payment por ele. Fica `null` entre o insert e a resposta do Stripe.
+- **`amount`**: o `total_amount` da booking no checkout. O webhook confere o valor pago contra ele.
+- Payment não é apagado e não tem soft delete.
+
+**Status do payment:**
+
+| Status | Quando |
+|---|---|
+| `pending` | PaymentIntent criado, esperando o pagamento. Cartão recusado continua `pending`: o user tenta de novo com o mesmo PI |
+| `succeeded` | pago, e os tickets da booking viraram `sold` |
+| `cancelled` | cancelado antes de pagar (a booking foi cancelada ou expirou) |
+| `refunded` | pago, mas os tickets já não estavam com a booking, então o valor voltou |
+
 ## Fluxo de compra
+
+> Este é o fluxo com o pagamento fake. No PR 2 de [`pagamentos.md`](pagamentos.md#fluxo-alvo-depois-do-pr-2), o `confirm` vira checkout + webhook do Stripe.
 
 ```mermaid
 sequenceDiagram
@@ -449,6 +484,10 @@ sequenceDiagram
 2. ~~**Event**~~ (status, organizer dono, listagem pública paginada): feito.
 3. ~~**Tickets**~~ (lotes e disponibilidade): feito.
 4. ~~**Booking**~~ (reserve, confirm com pagamento fake, cancel, minhas compras e teste de concorrência): feito.
+5. **Pagamentos (Stripe)**, em 3 PRs (ver [`pagamentos.md`](pagamentos.md)):
+   1. ~~Tabela `payments` e preço mínimo do ticket~~: feito.
+   2. Caminho feliz: checkout, webhook `succeeded` e idempotência.
+   3. Caminho triste: recusa, cancel e expiração cancelando o PI, estorno do pagamento atrasado.
 
 ## Decisões
 
@@ -464,8 +503,9 @@ sequenceDiagram
 - **`booking_items` guarda o histórico.** O `tickets.booking_id` diz só quem segura o ticket agora; as bookings expiradas e canceladas continuam com os itens.
 - **Pista é reservada por quantidade**, não por ticket id, e a API pega do lote atual.
 - **Até 10 ingressos por booking.** O limite por user por evento fica para depois.
+- **Ingresso tem preço mínimo** (`Tickets:MinPrice` no appsettings, padrão R$ 1,00). O Stripe não cobra menos de R$ 0,50, então ingresso grátis não existe e toda booking passa do mínimo. A API não sobe com um mínimo abaixo de R$ 0,50.
 
 ## Pendências
 
 - [ ] **Limite de ingressos** por user por evento (hoje só 10 por booking).
-- [ ] **Reembolso** quando um evento `published` com vendas é cancelado (entra com o Stripe).
+- [ ] **Reembolso** quando um evento `published` com vendas é cancelado (entra com o Stripe, ver [`pagamentos.md`](pagamentos.md#pendências)).
