@@ -120,6 +120,12 @@ public enum ErrorCode
     /// <summary>The payment provider couldn't be reached or failed. Nothing was charged; try again.</summary>
     PaymentProviderUnavailable = 8003,
 
+    /// <summary>
+    /// The booking's payment was already paid (or is being processed) at the provider, so it can't be cancelled: the
+    /// provider's webhook confirms it.
+    /// </summary>
+    PaymentInProgress = 8004,
+
     /// <summary>An unexpected error happened on the server.</summary>
     InternalError = 9000
 }

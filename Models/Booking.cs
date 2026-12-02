@@ -7,9 +7,6 @@ namespace ticketing_platform.Models;
 /// </summary>
 public class Booking
 {
-    /// <summary>How long a reserve holds the tickets.</summary>
-    public static readonly TimeSpan HoldDuration = TimeSpan.FromMinutes(10);
-
     public Guid Id { get; set; } = Guid.CreateVersion7();
 
     public Guid UserId { get; set; }
@@ -23,7 +20,7 @@ public class Booking
     /// <summary>Sum of the item prices.</summary>
     public decimal TotalAmount { get; set; }
 
-    /// <summary>UTC. The reserve time plus <see cref="HoldDuration"/>.</summary>
+    /// <summary>UTC. The reserve time plus the hold (<c>Bookings:HoldMinutes</c>).</summary>
     public DateTime ExpiresAt { get; set; }
 
     /// <summary>UTC. Set when the payment succeeds.</summary>

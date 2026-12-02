@@ -54,4 +54,18 @@ public class PaymentsControllerTests
         Assert.Equal(StatusCodes.Status400BadRequest, error.StatusCode);
         Assert.Equal(ErrorCode.InvalidWebhookSignature, Assert.IsType<ErrorResponse>(error.Value).Code);
     }
+
+    [Fact]
+    public async Task StripeWebhook_Returns502_WhenARefundFails_SoStripeRetries()
+    {
+        _service
+            .Setup(s => s.HandleWebhookAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(ServiceResult.Failure(ErrorCode.PaymentProviderUnavailable));
+
+        var response = await _controller.StripeWebhook(CancellationToken.None);
+
+        var error = Assert.IsType<ObjectResult>(response);
+        Assert.Equal(StatusCodes.Status502BadGateway, error.StatusCode);
+        Assert.Equal(ErrorCode.PaymentProviderUnavailable, Assert.IsType<ErrorResponse>(error.Value).Code);
+    }
 }

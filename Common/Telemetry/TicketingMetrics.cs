@@ -17,6 +17,9 @@ public sealed class TicketingMetrics
     private readonly Counter<long> _bookingsConfirmed;
     private readonly Counter<long> _paymentsCreated;
     private readonly Counter<long> _paymentsSucceeded;
+    private readonly Counter<long> _paymentsFailed;
+    private readonly Counter<long> _paymentsCancelled;
+    private readonly Counter<long> _paymentsRefundedLate;
     private readonly Counter<long> _bookingsCancelled;
     private readonly Counter<long> _bookingsExpired;
     private readonly Counter<long> _ticketLockConflicts;
@@ -39,6 +42,15 @@ public sealed class TicketingMetrics
             "ticketing.payments.created", "{payment}", "Payments created at the provider by a checkout.");
         _paymentsSucceeded = meter.CreateCounter<long>(
             "ticketing.payments.succeeded", "{payment}", "Payments the provider confirmed by webhook.");
+        _paymentsFailed = meter.CreateCounter<long>(
+            "ticketing.payments.failed", "{attempt}",
+            "Payment attempts the provider declined (or Pix codes that expired); the payment can still be paid.");
+        _paymentsCancelled = meter.CreateCounter<long>(
+            "ticketing.payments.cancelled", "{payment}",
+            "Payments cancelled before being paid (booking cancelled or expired).");
+        _paymentsRefundedLate = meter.CreateCounter<long>(
+            "ticketing.payments.refunded_late", "{payment}",
+            "Payments that arrived after the booking lost its tickets, and were refunded.");
         _bookingsCancelled = meter.CreateCounter<long>(
             "ticketing.bookings.cancelled", "{booking}", "Bookings cancelled by their user.");
         _bookingsExpired = meter.CreateCounter<long>(
@@ -64,6 +76,12 @@ public sealed class TicketingMetrics
     public void PaymentCreated() => _paymentsCreated.Add(1);
 
     public void PaymentSucceeded() => _paymentsSucceeded.Add(1);
+
+    public void PaymentFailed() => _paymentsFailed.Add(1);
+
+    public void PaymentCancelled() => _paymentsCancelled.Add(1);
+
+    public void PaymentRefundedLate() => _paymentsRefundedLate.Add(1);
 
     public void BookingCancelled() => _bookingsCancelled.Add(1);
 

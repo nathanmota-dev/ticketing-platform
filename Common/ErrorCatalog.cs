@@ -43,6 +43,7 @@ public static class ErrorCatalog
         [ErrorCode.HoldTooShort] = new(StatusCodes.Status409Conflict, "Too little time is left on the booking's hold to pay."),
         [ErrorCode.InvalidWebhookSignature] = new(StatusCodes.Status400BadRequest, "The webhook signature is invalid."),
         [ErrorCode.PaymentProviderUnavailable] = new(StatusCodes.Status502BadGateway, "The payment provider is unavailable. Try again."),
+        [ErrorCode.PaymentInProgress] = new(StatusCodes.Status409Conflict, "The booking is being paid and can't be cancelled."),
         [ErrorCode.InternalError] = new(StatusCodes.Status500InternalServerError, "An unexpected error occurred."),
     };
 

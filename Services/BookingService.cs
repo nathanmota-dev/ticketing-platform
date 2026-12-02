@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Options;
 using ticketing_platform.Common;
 using ticketing_platform.Common.Telemetry;
 using ticketing_platform.DTOs;
@@ -15,10 +16,13 @@ public sealed class BookingService(
     ITicketRepository ticketRepository,
     ITicketLockService ticketLock,
     BookingHolds holds,
+    IOptions<BookingSettings> bookingSettings,
     TimeProvider timeProvider,
     TicketingMetrics metrics,
     ILogger<BookingService> logger) : IBookingService
 {
+    private readonly TimeSpan _holdDuration = bookingSettings.Value.HoldDuration;
+
     public async Task<ServiceResult<BookingResponse>> ReserveAsync(
         CurrentUser caller, CreateBookingRequest request, CancellationToken cancellationToken = default)
     {
@@ -31,7 +35,7 @@ public sealed class BookingService(
         var locked = false;
         if (request.TicketIds.Count > 0)
         {
-            var lockResult = await ticketLock.TryAcquireAsync(request.TicketIds, lockOwner, Booking.HoldDuration);
+            var lockResult = await ticketLock.TryAcquireAsync(request.TicketIds, lockOwner, _holdDuration);
             if (lockResult == TicketLockResult.Taken)
             {
                 metrics.ReserveConflict();
@@ -82,7 +86,7 @@ public sealed class BookingService(
                 UserId = caller.UserId,
                 EventId = ev.Id,
                 Event = ev,
-                ExpiresAt = now + Booking.HoldDuration,
+                ExpiresAt = now + _holdDuration,
                 CreatedAt = now
             };
 
@@ -158,6 +162,16 @@ public sealed class BookingService(
         if (booking.Status != BookingStatus.Pending)
         {
             return Fail(ErrorCode.InvalidBookingStatus);
+        }
+
+        // The charge is cancelled at the provider before the tickets go back on sale. If it was already paid, the
+        // booking stays as it is and the webhook confirms it.
+        switch (await holds.CancelPaymentAsync(booking, now, cancellationToken))
+        {
+            case PaymentCancelOutcome.InProgress:
+                return Fail(ErrorCode.PaymentInProgress);
+            case PaymentCancelOutcome.ProviderUnavailable:
+                return Fail(ErrorCode.PaymentProviderUnavailable);
         }
 
         await holds.ReleaseAsync(booking, BookingStatus.Cancelled, cancellationToken);

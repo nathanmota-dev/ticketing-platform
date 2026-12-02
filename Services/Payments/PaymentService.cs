@@ -142,32 +142,28 @@ public sealed class PaymentService(
             return ServiceResult.Failure(ErrorCode.InvalidWebhookSignature);
         }
 
-        // Declines, cancellations and refunds come in the next PR. Answering 200 stops the provider from retrying.
-        if (paymentEvent.Type != PaymentEventType.Succeeded)
+        // Answering 200 to what isn't handled stops the provider from retrying.
+        return paymentEvent.Type switch
         {
-            return ServiceResult.Success();
-        }
-
-        await ConfirmPaidAsync(paymentEvent, cancellationToken);
-        return ServiceResult.Success();
+            PaymentEventType.Succeeded => await ConfirmPaidAsync(paymentEvent, cancellationToken),
+            PaymentEventType.Failed => await RecordFailureAsync(paymentEvent, cancellationToken),
+            PaymentEventType.Cancelled => await RecordCancelAsync(paymentEvent, cancellationToken),
+            _ => ServiceResult.Success()
+        };
     }
 
     /// <summary>
     /// Sells the tickets of a paid charge's booking and confirms it, if the payment is still pending and the booking
-    /// still holds every ticket. Anything else is logged and left as it is.
+    /// still holds every ticket. When it doesn't (someone else took them, or the booking was cancelled or expired), or
+    /// the payment was cancelled here, the charge is refunded. Unknown charges and repeats are logged and left alone.
     /// </summary>
-    private async Task ConfirmPaidAsync(PaymentEvent paid, CancellationToken cancellationToken)
+    private async Task<ServiceResult> ConfirmPaidAsync(PaymentEvent paid, CancellationToken cancellationToken)
     {
-        // The id from the metadata covers a webhook that arrives before the checkout saved the provider's id.
-        var payment = await paymentRepository.GetByProviderIdAsync(paid.ProviderChargeId, cancellationToken)
-                      ?? (paid.PaymentId is { } paymentId
-                          ? await paymentRepository.GetByIdAsync(paymentId, cancellationToken)
-                          : null);
-
+        var payment = await FindPaymentAsync(paid, cancellationToken);
         if (payment is null)
         {
             logger.LogWarning("Paid charge {ProviderPaymentId} has no payment", paid.ProviderChargeId);
-            return;
+            return ServiceResult.Success();
         }
 
         if (paid.Amount != payment.Amount || !string.Equals(paid.Currency, payment.Currency, StringComparison.OrdinalIgnoreCase))
@@ -175,51 +171,146 @@ public sealed class PaymentService(
             logger.LogError(
                 "Paid charge {ProviderPaymentId} doesn't match payment {PaymentId}: {PaidAmount} {PaidCurrency}, expected {Amount} {Currency}",
                 paid.ProviderChargeId, payment.Id, paid.Amount, paid.Currency, payment.Amount, payment.Currency);
-            return;
+            return ServiceResult.Success();
+        }
+
+        // Cancelled here but paid at the provider: the cancel never reached the charge (the checkout failed before
+        // saving its id, or the provider was down during the expiration). The booking is gone, so the money goes back.
+        if (payment.Status == PaymentStatus.Cancelled)
+        {
+            return await RefundLateAsync(payment, paid.ProviderChargeId, "the payment was cancelled", cancellationToken);
         }
 
         var booking = await bookingRepository.GetByIdAsync(payment.BookingId, cancellationToken);
         if (booking is null)
         {
             logger.LogError("Payment {PaymentId} points to a missing booking {BookingId}", payment.Id, payment.BookingId);
-            return;
+            return ServiceResult.Success();
         }
 
         var now = timeProvider.GetUtcNow().UtcDateTime;
 
         // Returning before the commit disposes the transaction, which rolls everything back.
-        await using var transaction = await bookingRepository.BeginTransactionAsync(cancellationToken);
-
-        if (!await paymentRepository.MarkSucceededAsync(payment.Id, now, cancellationToken))
+        await using (var transaction = await bookingRepository.BeginTransactionAsync(cancellationToken))
         {
-            logger.LogInformation("Payment {PaymentId} was already handled; repeated webhook ignored", payment.Id);
-            return;
-        }
+            if (!await paymentRepository.MarkSucceededAsync(payment.Id, now, cancellationToken))
+            {
+                logger.LogInformation("Payment {PaymentId} was already handled; repeated webhook ignored", payment.Id);
+                return ServiceResult.Success();
+            }
 
-        // The hold's end isn't checked: a late payment still sells when no one took the tickets in the meantime.
-        var sold = await bookingRepository.SellTicketsAsync(booking.Id, cancellationToken);
-        if (sold != booking.Items.Count)
-        {
-            // The booking was cancelled or expired and its tickets went to someone else. The refund comes in the next
-            // PR; until then the payment stays pending and nothing is sold twice.
+            // The hold's end isn't checked: a late payment still sells when no one took the tickets in the meantime.
+            var sold = await bookingRepository.SellTicketsAsync(booking.Id, cancellationToken);
+            if (sold == booking.Items.Count)
+            {
+                booking.Status = BookingStatus.Confirmed;
+                booking.ConfirmedAt = now;
+                await bookingRepository.SaveChangesAsync(cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+
+                // The tickets are sold: the database refuses them from now on, so the lock has nothing left to filter.
+                await holds.UnlockAsync(booking);
+
+                metrics.PaymentSucceeded();
+                metrics.BookingConfirmed();
+                logger.LogInformation("Payment {PaymentId} succeeded; booking {BookingId} confirmed", payment.Id, booking.Id);
+                return ServiceResult.Success();
+            }
+
             logger.LogWarning(
-                "Payment {PaymentId} was paid but booking {BookingId} holds {Sold} of {Count} tickets; needs a refund",
+                "Payment {PaymentId} was paid but booking {BookingId} holds {Sold} of {Count} tickets; refunding",
                 payment.Id, booking.Id, sold, booking.Items.Count);
-            return;
         }
 
-        booking.Status = BookingStatus.Confirmed;
-        booking.ConfirmedAt = now;
-        await bookingRepository.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
-
-        // The tickets are sold: the database refuses them from now on, so the lock has nothing left to filter.
-        await holds.UnlockAsync(booking);
-
-        metrics.PaymentSucceeded();
-        metrics.BookingConfirmed();
-        logger.LogInformation("Payment {PaymentId} succeeded; booking {BookingId} confirmed", payment.Id, booking.Id);
+        // The transaction rolled back (payment pending, nothing sold). The refund is an HTTP call, outside it.
+        return await RefundLateAsync(payment, paid.ProviderChargeId, "the booking lost its tickets", cancellationToken);
     }
+
+    /// <summary>
+    /// Gives back a charge paid for a booking that can't have its tickets anymore, then marks the payment refunded.
+    /// The refund's idempotency key is the payment's, so a webhook delivered again never refunds twice. When the
+    /// provider fails, the payment stays as it is and the webhook answers 502, so the provider sends it again.
+    /// </summary>
+    private async Task<ServiceResult> RefundLateAsync(
+        Payment payment, string providerChargeId, string reason, CancellationToken cancellationToken)
+    {
+        Refund refund;
+        try
+        {
+            refund = await provider.RefundAsync(
+                new RefundInput(payment.Id, providerChargeId, payment.Amount), cancellationToken);
+        }
+        catch (PaymentProviderException e)
+        {
+            logger.LogWarning(e, "Payment provider {Provider} failed to refund payment {PaymentId}; the webhook will retry",
+                provider.Name, payment.Id);
+            return ServiceResult.Failure(ErrorCode.PaymentProviderUnavailable);
+        }
+
+        var now = timeProvider.GetUtcNow().UtcDateTime;
+        if (await paymentRepository.MarkRefundedAsync(payment.Id, now, cancellationToken))
+        {
+            metrics.PaymentRefundedLate();
+            logger.LogWarning(
+                "Payment {PaymentId} of booking {BookingId} paid too late ({Reason}); refunded with {ProviderRefundId} ({RefundStatus})",
+                payment.Id, payment.BookingId, reason, refund.ProviderRefundId, refund.Status);
+        }
+
+        return ServiceResult.Success();
+    }
+
+    /// <summary>
+    /// A declined attempt (or an expired Pix code): records why. The payment stays pending, because the charge can
+    /// still be paid with another card or a new Pix code.
+    /// </summary>
+    private async Task<ServiceResult> RecordFailureAsync(PaymentEvent failed, CancellationToken cancellationToken)
+    {
+        var payment = await FindPaymentAsync(failed, cancellationToken);
+        if (payment is null)
+        {
+            logger.LogWarning("Failed charge {ProviderPaymentId} has no payment", failed.ProviderChargeId);
+            return ServiceResult.Success();
+        }
+
+        await paymentRepository.SetLastErrorAsync(
+            payment.Id, failed.Error, timeProvider.GetUtcNow().UtcDateTime, cancellationToken);
+
+        metrics.PaymentFailed();
+        logger.LogInformation("Payment {PaymentId} attempt declined: {Error}", payment.Id, failed.Error);
+        return ServiceResult.Success();
+    }
+
+    /// <summary>
+    /// The charge was cancelled at the provider (by our cancel or expiration, or from the provider's dashboard): the
+    /// payment leaves pending. Already cancelled is a no-op.
+    /// </summary>
+    private async Task<ServiceResult> RecordCancelAsync(PaymentEvent cancelled, CancellationToken cancellationToken)
+    {
+        var payment = await FindPaymentAsync(cancelled, cancellationToken);
+        if (payment is null)
+        {
+            logger.LogWarning("Cancelled charge {ProviderPaymentId} has no payment", cancelled.ProviderChargeId);
+            return ServiceResult.Success();
+        }
+
+        if (await paymentRepository.MarkCancelledAsync(payment.Id, timeProvider.GetUtcNow().UtcDateTime, cancellationToken))
+        {
+            metrics.PaymentCancelled();
+            logger.LogInformation("Payment {PaymentId} cancelled at the provider", payment.Id);
+        }
+
+        return ServiceResult.Success();
+    }
+
+    /// <summary>
+    /// The payment of a webhook's charge. The id from the metadata covers a webhook that arrives before the checkout
+    /// saved the provider's id.
+    /// </summary>
+    private async Task<Payment?> FindPaymentAsync(PaymentEvent paymentEvent, CancellationToken cancellationToken) =>
+        await paymentRepository.GetByProviderIdAsync(paymentEvent.ProviderChargeId, cancellationToken)
+        ?? (paymentEvent.PaymentId is { } paymentId
+            ? await paymentRepository.GetByIdAsync(paymentId, cancellationToken)
+            : null);
 
     private static ServiceResult<CheckoutResponse> Fail(ErrorCode code) => ServiceResult<CheckoutResponse>.Failure(code);
 }

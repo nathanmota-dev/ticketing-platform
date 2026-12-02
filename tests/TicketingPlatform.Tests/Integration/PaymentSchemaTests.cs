@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using ticketing_platform.Models;
+using ticketing_platform.Services;
 
 namespace TicketingPlatform.Tests.Integration;
 
@@ -42,7 +43,7 @@ public class PaymentSchemaTests(PostgresFixture db) : IClassFixture<PostgresFixt
             UserId = user.Id,
             EventId = ev.Id,
             TotalAmount = 200m,
-            ExpiresAt = Now.Add(Booking.HoldDuration),
+            ExpiresAt = Now.Add(new BookingSettings().HoldDuration),
             CreatedAt = Now
         };
 

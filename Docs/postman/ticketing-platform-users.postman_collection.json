@@ -2,7 +2,7 @@
   "info": {
     "name": "Ticketing Platform - Users",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
-    "description": "Operações principais de auth, do CRUD de users, do CRUD de locais (venues), do CRUD de eventos, da geração de ingressos e da compra (bookings). Rode a collection inteira no Collection Runner, na ordem: o Postman guarda o cookie `ticketing.session` do último login e manda nos requests seguintes.\n\nA pasta `2. Users (admin)` loga com `adminEmail`/`adminPassword`; esse admin precisa existir no banco (local: `admin@admin.com` / `admin`).\n\nA pasta `3. Venues (organizer)` usa o admin só para criar um organizer; depois loga como esse organizer, que cadastra e edita o próprio local.\n\nA pasta `4. Events (organizer)` reusa o organizer da pasta 3: cadastra um local, cria um evento (draft), gera os ingressos, publica, lista, cancela e apaga um rascunho. Rode a pasta 3 antes.\n\nA pasta `5. Tickets (organizer)` também reusa o organizer da pasta 3: cadastra um local com pista e cadeiras, cria um evento, gera o 1º e o 2º lote, publica e consulta a disponibilidade e o mapa de assentos.\n\nA pasta `6. Bookings (customer)` loga com `customerEmail` (padrão `customer@customer.com` / `s3nha-forte`, que precisa existir no banco; a pasta 1 troca pelo customer que ela cadastra) e usa o evento publicado da pasta 5: escolhe um assento no mapa, reserva o assento e 2 lugares de pista, tenta reservar o mesmo assento de novo (barrado pelo lock no Redis, `409`), faz o checkout no Stripe (o pagamento em si é pela Stripe CLI), reserva e cancela outra, e lista as compras. Rode a pasta 5 antes.\n\nTroque `baseUrl` nas variáveis da collection se a API não estiver em http://localhost:5158."
+    "description": "Operações principais de auth, do CRUD de users, do CRUD de locais (venues), do CRUD de eventos, da geração de ingressos e da compra (bookings). Rode a collection inteira no Collection Runner, na ordem: o Postman guarda o cookie `ticketing.session` do último login e manda nos requests seguintes.\n\nA pasta `2. Users (admin)` loga com `adminEmail`/`adminPassword`; esse admin precisa existir no banco (local: `admin@admin.com` / `admin`).\n\nA pasta `3. Venues (organizer)` usa o admin só para criar um organizer; depois loga como esse organizer, que cadastra e edita o próprio local.\n\nA pasta `4. Events (organizer)` reusa o organizer da pasta 3: cadastra um local, cria um evento (draft), gera os ingressos, publica, lista, cancela e apaga um rascunho. Rode a pasta 3 antes.\n\nA pasta `5. Tickets (organizer)` também reusa o organizer da pasta 3: cadastra um local com pista e cadeiras, cria um evento, gera o 1º e o 2º lote, publica e consulta a disponibilidade e o mapa de assentos.\n\nA pasta `6. Bookings (customer)` loga com `customerEmail` (padrão `customer@customer.com` / `s3nha-forte`, que precisa existir no banco; a pasta 1 troca pelo customer que ela cadastra) e usa o evento publicado da pasta 5: escolhe um assento no mapa, reserva o assento e 2 lugares de pista, tenta reservar o mesmo assento de novo (barrado pelo lock no Redis, `409`), faz o checkout no Stripe (o pagamento em si é pela Stripe CLI), reserva e cancela outra, e lista as compras. Rode a pasta 5 antes.\n\nA pasta `7. Pagamentos: caminho triste (customer)` testa, um cenário por subpasta, o cartão recusado e a nova tentativa, o cancel com pagamento pendente (cancela o PaymentIntent), o cancel de booking paga (`409`), a expiração cancelando o PaymentIntent e o pagamento atrasado (vende com o assento livre, estorna com o assento tomado). Os pagamentos são pela Stripe CLI, e os passos estão na descrição de cada request. Rode a pasta 5 antes.\n\nTroque `baseUrl` nas variáveis da collection se a API não estiver em http://localhost:5158."
   },
   "item": [
     {
@@ -2540,6 +2540,1172 @@
           }
         }
       ]
+    },
+    {
+      "name": "7. Pagamentos: caminho triste (customer)",
+      "description": "Um cenário por subpasta, cada um com a sua booking e o seu PaymentIntent. Os passos marcados na descrição dos requests rodam no terminal (Stripe CLI, com o `stripe listen` ligado). Rode na ordem, um request por vez (não no Runner): vários passos esperam o pagamento ou o fim do hold.\n\nPara não esperar 10 min nos cenários de expiração (7D, 7E e 7F), ponha `\"Bookings\": { \"HoldMinutes\": 2 }` no appsettings e reinicie a API. Dá para adiantar: rode 71-72, 74-76 (sem pagar) e 78-80, espere uma vez, e siga com 73, o pagamento da 7E e 77, e então 81 em diante.\n\nRode a pasta 5 antes (evento publicado, `eventId`, `pistaSectionId`, `seatedSectionId`).",
+      "item": [
+        {
+          "name": "59. Login como customer",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "login"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{customerEmail}}\",\n  \"password\": \"s3nha-forte\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "7A. Recusa e nova tentativa",
+          "description": "O cartão recusado só grava o erro (`payments.last_error`): o payment continua pendente e o mesmo PaymentIntent pode ser pago de novo.",
+          "item": [
+            {
+              "name": "60. Reservar pista (recusa)",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Status 201\", () => pm.response.to.have.status(201));",
+                      "pm.collectionVariables.set(\"declinedBookingId\", pm.response.json().id);"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/bookings",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "bookings"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"eventId\": \"{{eventId}}\",\n  \"generalAdmission\": [\n    {\n      \"sectionId\": \"{{pistaSectionId}}\",\n      \"quantity\": 1\n    }\n  ]\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "name": "61. Checkout (recusa)",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Status 200\", () => pm.response.to.have.status(200));",
+                      "// O id do PaymentIntent é o começo do clientSecret (antes de _secret_).",
+                      "pm.collectionVariables.set(\"declinedPiId\", pm.response.json().clientSecret.split(\"_secret_\")[0]);"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/bookings/{{declinedBookingId}}/checkout",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "bookings",
+                    "{{declinedBookingId}}",
+                    "checkout"
+                  ]
+                },
+                "description": "Depois, no terminal, pague com um cartão recusado:\n\n`stripe payment_intents confirm {{declinedPiId}} --payment-method pm_card_chargeDeclined --return-url https://example.com`\n\n(o Stripe CLI imprime o erro `card_declined`; é o esperado)."
+              }
+            },
+            {
+              "name": "62. Buscar booking (depois da recusa)",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Status 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"Booking pending\", () => pm.expect(pm.response.json().status).to.eql(\"pending\"));"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/bookings/{{declinedBookingId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "bookings",
+                    "{{declinedBookingId}}"
+                  ]
+                },
+                "description": "A recusa não cancela nada: a booking continua `pending`. Agora pague de novo, com um cartão aprovado:\n\n`stripe payment_intents confirm {{declinedPiId}} --payment-method pm_card_visa --return-url https://example.com`"
+              }
+            },
+            {
+              "name": "63. Buscar booking (depois da nova tentativa)",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Status 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"Booking confirmed\", () => pm.expect(pm.response.json().status).to.eql(\"confirmed\"));"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/bookings/{{declinedBookingId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "bookings",
+                    "{{declinedBookingId}}"
+                  ]
+                },
+                "description": "O `stripe listen` às vezes entrega o webhook com alguns segundos de atraso: se vier `pending`, espere e rode de novo."
+              }
+            }
+          ]
+        },
+        {
+          "name": "7B. Cancel com pagamento pendente",
+          "description": "O cancel cancela o PaymentIntent no Stripe antes de soltar os ingressos: depois dele, o PI não pode mais ser pago.",
+          "item": [
+            {
+              "name": "64. Reservar pista (cancel)",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Status 201\", () => pm.response.to.have.status(201));",
+                      "pm.collectionVariables.set(\"cancelPiBookingId\", pm.response.json().id);"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/bookings",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "bookings"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"eventId\": \"{{eventId}}\",\n  \"generalAdmission\": [\n    {\n      \"sectionId\": \"{{pistaSectionId}}\",\n      \"quantity\": 1\n    }\n  ]\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "name": "65. Checkout (cancel)",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Status 200\", () => pm.response.to.have.status(200));",
+                      "// O id do PaymentIntent é o começo do clientSecret (antes de _secret_).",
+                      "pm.collectionVariables.set(\"cancelPiId\", pm.response.json().clientSecret.split(\"_secret_\")[0]);"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/bookings/{{cancelPiBookingId}}/checkout",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "bookings",
+                    "{{cancelPiBookingId}}",
+                    "checkout"
+                  ]
+                },
+                "description": "Não pague: o próximo request cancela."
+              }
+            },
+            {
+              "name": "66. Cancelar reserva com pagamento pendente",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Status 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"Booking cancelled\", () => pm.expect(pm.response.json().status).to.eql(\"cancelled\"));"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/bookings/{{cancelPiBookingId}}/cancel",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "bookings",
+                    "{{cancelPiBookingId}}",
+                    "cancel"
+                  ]
+                },
+                "description": "Confira no Stripe que o PI foi cancelado (`status: canceled`):\n\n`stripe payment_intents retrieve {{cancelPiId}}`\n\nTentar pagar agora falha: `stripe payment_intents confirm {{cancelPiId}} --payment-method pm_card_visa --return-url https://example.com`"
+              }
+            }
+          ]
+        },
+        {
+          "name": "7C. Cancel de booking paga",
+          "description": "Uma booking já confirmada não pode ser cancelada (o estorno de compra confirmada fica para depois).",
+          "item": [
+            {
+              "name": "67. Reservar pista (paga)",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Status 201\", () => pm.response.to.have.status(201));",
+                      "pm.collectionVariables.set(\"paidBookingId\", pm.response.json().id);"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/bookings",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "bookings"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"eventId\": \"{{eventId}}\",\n  \"generalAdmission\": [\n    {\n      \"sectionId\": \"{{pistaSectionId}}\",\n      \"quantity\": 1\n    }\n  ]\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "name": "68. Checkout (paga)",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Status 200\", () => pm.response.to.have.status(200));",
+                      "// O id do PaymentIntent é o começo do clientSecret (antes de _secret_).",
+                      "pm.collectionVariables.set(\"paidPiId\", pm.response.json().clientSecret.split(\"_secret_\")[0]);"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/bookings/{{paidBookingId}}/checkout",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "bookings",
+                    "{{paidBookingId}}",
+                    "checkout"
+                  ]
+                },
+                "description": "Pague no terminal:\n\n`stripe payment_intents confirm {{paidPiId}} --payment-method pm_card_visa --return-url https://example.com`"
+              }
+            },
+            {
+              "name": "69. Buscar booking (paga)",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Status 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"Booking confirmed\", () => pm.expect(pm.response.json().status).to.eql(\"confirmed\"));"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/bookings/{{paidBookingId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "bookings",
+                    "{{paidBookingId}}"
+                  ]
+                },
+                "description": "O `stripe listen` às vezes entrega o webhook com alguns segundos de atraso: se vier `pending`, espere e rode de novo."
+              }
+            },
+            {
+              "name": "70. Cancelar booking paga (recusado)",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Status 409\", () => pm.response.to.have.status(409));",
+                      "pm.test(\"InvalidBookingStatus\", () => pm.expect(pm.response.json().code).to.eql(\"InvalidBookingStatus\"));"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/bookings/{{paidBookingId}}/cancel",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "bookings",
+                    "{{paidBookingId}}",
+                    "cancel"
+                  ]
+                },
+                "description": "Se o cancel chegar com o PI já pago mas antes do webhook confirmar a booking, a resposta é `409 PaymentInProgress` e o webhook confirma em seguida. Essa corrida é coberta pelos testes automatizados."
+              }
+            }
+          ]
+        },
+        {
+          "name": "7D. Expiração cancela o pagamento",
+          "description": "A expiração preguiçosa (ler a booking vencida) cancela o PaymentIntent no Stripe e devolve os ingressos.",
+          "item": [
+            {
+              "name": "71. Reservar pista (expira)",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Status 201\", () => pm.response.to.have.status(201));",
+                      "pm.collectionVariables.set(\"expireBookingId\", pm.response.json().id);"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/bookings",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "bookings"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"eventId\": \"{{eventId}}\",\n  \"generalAdmission\": [\n    {\n      \"sectionId\": \"{{pistaSectionId}}\",\n      \"quantity\": 1\n    }\n  ]\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "name": "72. Checkout (expira)",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Status 200\", () => pm.response.to.have.status(200));",
+                      "// O id do PaymentIntent é o começo do clientSecret (antes de _secret_).",
+                      "pm.collectionVariables.set(\"expirePiId\", pm.response.json().clientSecret.split(\"_secret_\")[0]);"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/bookings/{{expireBookingId}}/checkout",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "bookings",
+                    "{{expireBookingId}}",
+                    "checkout"
+                  ]
+                },
+                "description": "Não pague. **Espere o hold acabar** (`Bookings:HoldMinutes`; com 2 no appsettings, 2 min) **sem chamar a API para esta booking**."
+              }
+            },
+            {
+              "name": "73. Buscar booking (vencida)",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Status 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"Booking expired\", () => pm.expect(pm.response.json().status).to.eql(\"expired\"));"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/bookings/{{expireBookingId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "bookings",
+                    "{{expireBookingId}}"
+                  ]
+                },
+                "description": "Esta leitura expira a booking e cancela o PI. Confira no Stripe (`status: canceled`):\n\n`stripe payment_intents retrieve {{expirePiId}}`"
+              }
+            }
+          ]
+        },
+        {
+          "name": "7E. Pagamento atrasado com o assento livre (vende)",
+          "description": "O hold acabou, mas ninguém pegou o assento: o pagamento que chega depois ainda vende. Rode a 7E inteira antes da 7F: a listagem da 7F expira em lote todas as suas bookings vencidas.",
+          "item": [
+            {
+              "name": "74. Mapa de assentos (assento para pagar atrasado)",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Status 200\", () => pm.response.to.have.status(200));",
+                      "// Primeiro assento livre do lote à venda.",
+                      "pm.collectionVariables.set(\"lateFreeSeatId\", pm.response.json().seats.find(s => s.status === \"available\").ticketId);"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/events/{{eventId}}/tickets/sections/{{seatedSectionId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "events",
+                    "{{eventId}}",
+                    "tickets",
+                    "sections",
+                    "{{seatedSectionId}}"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "75. Reservar assento (pagar atrasado)",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Status 201\", () => pm.response.to.have.status(201));",
+                      "pm.collectionVariables.set(\"lateFreeBookingId\", pm.response.json().id);"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/bookings",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "bookings"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"eventId\": \"{{eventId}}\",\n  \"ticketIds\": [\n    \"{{lateFreeSeatId}}\"\n  ]\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "name": "76. Checkout (pagar atrasado)",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Status 200\", () => pm.response.to.have.status(200));",
+                      "// O id do PaymentIntent é o começo do clientSecret (antes de _secret_).",
+                      "pm.collectionVariables.set(\"lateFreePiId\", pm.response.json().clientSecret.split(\"_secret_\")[0]);"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/bookings/{{lateFreeBookingId}}/checkout",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "bookings",
+                    "{{lateFreeBookingId}}",
+                    "checkout"
+                  ]
+                },
+                "description": "**Espere o hold acabar** (`Bookings:HoldMinutes`; com 2 no appsettings, 2 min) **sem chamar a API para esta booking**. Depois pague:\n\n`stripe payment_intents confirm {{lateFreePiId}} --payment-method pm_card_visa --return-url https://example.com`"
+              }
+            },
+            {
+              "name": "77. Buscar booking (paga atrasada)",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Status 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"Booking confirmed\", () => pm.expect(pm.response.json().status).to.eql(\"confirmed\"));"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/bookings/{{lateFreeBookingId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "bookings",
+                    "{{lateFreeBookingId}}"
+                  ]
+                },
+                "description": "O `stripe listen` às vezes entrega o webhook com alguns segundos de atraso: se vier `pending`, espere e rode de novo."
+              }
+            }
+          ]
+        },
+        {
+          "name": "7F. Pagamento atrasado com o assento tomado (estorna)",
+          "description": "O hold acabou e outra reserva pegou o assento: o pagamento que chega depois é estornado no Stripe e o assento fica com a reserva nova.",
+          "item": [
+            {
+              "name": "78. Mapa de assentos (assento que vai ser tomado)",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Status 200\", () => pm.response.to.have.status(200));",
+                      "// Primeiro assento livre do lote à venda.",
+                      "pm.collectionVariables.set(\"lateTakenSeatId\", pm.response.json().seats.find(s => s.status === \"available\").ticketId);"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/events/{{eventId}}/tickets/sections/{{seatedSectionId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "events",
+                    "{{eventId}}",
+                    "tickets",
+                    "sections",
+                    "{{seatedSectionId}}"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "79. Reservar assento (vai ser tomado)",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Status 201\", () => pm.response.to.have.status(201));",
+                      "pm.collectionVariables.set(\"lateTakenBookingId\", pm.response.json().id);"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/bookings",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "bookings"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"eventId\": \"{{eventId}}\",\n  \"ticketIds\": [\n    \"{{lateTakenSeatId}}\"\n  ]\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "name": "80. Checkout (vai ser tomado)",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Status 200\", () => pm.response.to.have.status(200));",
+                      "// O id do PaymentIntent é o começo do clientSecret (antes de _secret_).",
+                      "pm.collectionVariables.set(\"lateTakenPiId\", pm.response.json().clientSecret.split(\"_secret_\")[0]);"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/bookings/{{lateTakenBookingId}}/checkout",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "bookings",
+                    "{{lateTakenBookingId}}",
+                    "checkout"
+                  ]
+                },
+                "description": "Não pague ainda. **Espere o hold acabar** (`Bookings:HoldMinutes`; com 2 no appsettings, 2 min) **sem chamar a API para esta booking**."
+              }
+            },
+            {
+              "name": "81. Minhas compras (expira em lote, sem cancelar o PI)",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Status 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"Booking antiga expirada\", () => pm.expect(pm.response.json().items.find(b => b.id === pm.collectionVariables.get(\"lateTakenBookingId\")).status).to.eql(\"expired\"));"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/bookings/me?page=1&pageSize=20",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "bookings",
+                    "me"
+                  ],
+                  "query": [
+                    {
+                      "key": "page",
+                      "value": "1"
+                    },
+                    {
+                      "key": "pageSize",
+                      "value": "20"
+                    }
+                  ]
+                },
+                "description": "A listagem expira as bookings vencidas em lote e **não** chama o Stripe: o PI continua pagável. É o caso de um PI esquecido aberto numa aba."
+              }
+            },
+            {
+              "name": "82. Reservar o mesmo assento de novo",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Status 201\", () => pm.response.to.have.status(201));",
+                      "pm.collectionVariables.set(\"takerBookingId\", pm.response.json().id);"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/bookings",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "bookings"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"eventId\": \"{{eventId}}\",\n  \"ticketIds\": [\n    \"{{lateTakenSeatId}}\"\n  ]\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "description": "O assento voltou a ficar livre e esta reserva nova o pega. Agora pague o PI **antigo**:\n\n`stripe payment_intents confirm {{lateTakenPiId}} --payment-method pm_card_visa --return-url https://example.com`"
+              }
+            },
+            {
+              "name": "83. Buscar booking (antiga, estornada)",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Status 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"Booking expired\", () => pm.expect(pm.response.json().status).to.eql(\"expired\"));"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/bookings/{{lateTakenBookingId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "bookings",
+                    "{{lateTakenBookingId}}"
+                  ]
+                },
+                "description": "O webhook não vende (o assento é da reserva nova) e estorna. Confira o estorno (`status: succeeded`):\n\n`stripe refunds list --payment-intent {{lateTakenPiId}}`\n\nO `stripe listen` às vezes entrega o webhook com alguns segundos de atraso: se o estorno ainda não aparecer, espere e rode de novo."
+              }
+            },
+            {
+              "name": "84. Buscar booking (nova, com o assento)",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Status 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"Booking pending\", () => pm.expect(pm.response.json().status).to.eql(\"pending\"));"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/bookings/{{takerBookingId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "bookings",
+                    "{{takerBookingId}}"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "85. Cancelar a reserva nova (devolve o assento)",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Status 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"Booking cancelled\", () => pm.expect(pm.response.json().status).to.eql(\"cancelled\"));"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/bookings/{{takerBookingId}}/cancel",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "bookings",
+                    "{{takerBookingId}}",
+                    "cancel"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "name": "86. Logout do customer",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 204\", () => pm.response.to.have.status(204));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/logout",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "logout"
+              ]
+            }
+          }
+        }
+      ]
     }
   ],
   "variable": [
@@ -2625,6 +3791,66 @@
     },
     {
       "key": "paymentIntentId",
+      "value": ""
+    },
+    {
+      "key": "declinedBookingId",
+      "value": ""
+    },
+    {
+      "key": "declinedPiId",
+      "value": ""
+    },
+    {
+      "key": "cancelPiBookingId",
+      "value": ""
+    },
+    {
+      "key": "cancelPiId",
+      "value": ""
+    },
+    {
+      "key": "paidBookingId",
+      "value": ""
+    },
+    {
+      "key": "paidPiId",
+      "value": ""
+    },
+    {
+      "key": "expireBookingId",
+      "value": ""
+    },
+    {
+      "key": "expirePiId",
+      "value": ""
+    },
+    {
+      "key": "lateFreeSeatId",
+      "value": ""
+    },
+    {
+      "key": "lateFreeBookingId",
+      "value": ""
+    },
+    {
+      "key": "lateFreePiId",
+      "value": ""
+    },
+    {
+      "key": "lateTakenSeatId",
+      "value": ""
+    },
+    {
+      "key": "lateTakenBookingId",
+      "value": ""
+    },
+    {
+      "key": "lateTakenPiId",
+      "value": ""
+    },
+    {
+      "key": "takerBookingId",
       "value": ""
     }
   ]

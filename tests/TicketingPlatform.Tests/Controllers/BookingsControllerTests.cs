@@ -172,6 +172,20 @@ public class BookingsControllerTests
         Assert.IsType<OkObjectResult>(response.Result);
     }
 
+    [Theory]
+    [InlineData(ErrorCode.PaymentInProgress, StatusCodes.Status409Conflict)]
+    [InlineData(ErrorCode.PaymentProviderUnavailable, StatusCodes.Status502BadGateway)]
+    public async Task Cancel_MapsPaymentErrors(ErrorCode code, int status)
+    {
+        _service
+            .Setup(s => s.CancelAsync(It.IsAny<Guid>(), It.IsAny<CurrentUser>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(ServiceResult<BookingResponse>.Failure(code));
+
+        var response = await _controller.Cancel(Guid.NewGuid(), CancellationToken.None);
+
+        AssertError(response.Result, code, status);
+    }
+
     [Fact]
     public async Task Cancel_Returns409_WhenConfirmed()
     {

@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Diagnostics.Metrics.Testing;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using Moq;
 using ticketing_platform.Common;
 using ticketing_platform.Common.Telemetry;
@@ -9,6 +10,7 @@ using ticketing_platform.Models;
 using ticketing_platform.Repositories;
 using ticketing_platform.Services;
 using ticketing_platform.Services.Locking;
+using ticketing_platform.Services.Payments;
 using ticketing_platform.Services.Security;
 using TicketingPlatform.Tests.Common;
 
@@ -30,6 +32,8 @@ public class BookingServiceTests : IDisposable
     private readonly Mock<IVenueRepository> _venues = new();
     private readonly Mock<ITicketRepository> _tickets = new();
     private readonly Mock<ITicketLockService> _ticketLock = new();
+    private readonly Mock<IPaymentRepository> _payments = new();
+    private readonly Mock<IPaymentProvider> _provider = new();
     private readonly Mock<IDbContextTransaction> _transaction = new();
     private readonly TestMeterFactory _meterFactory = new();
     private readonly BookingService _service;
@@ -83,10 +87,12 @@ public class BookingServiceTests : IDisposable
         GivenLock(TicketLockResult.Acquired);
 
         var metrics = new TicketingMetrics(_meterFactory);
-        var holds = new BookingHolds(_bookings.Object, _ticketLock.Object, metrics, NullLogger<BookingHolds>.Instance);
+        var holds = new BookingHolds(
+            _bookings.Object, _payments.Object, _provider.Object, _ticketLock.Object, metrics,
+            NullLogger<BookingHolds>.Instance);
         _service = new BookingService(
             _bookings.Object, _events.Object, _venues.Object, _tickets.Object, _ticketLock.Object, holds,
-            time.Object, metrics, NullLogger<BookingService>.Instance);
+            Options.Create(new BookingSettings()), time.Object, metrics, NullLogger<BookingService>.Instance);
     }
 
     public void Dispose() => _meterFactory.Dispose();
@@ -154,6 +160,31 @@ public class BookingServiceTests : IDisposable
         _bookings.Setup(b => b.SellTicketsAsync(booking.Id, It.IsAny<CancellationToken>())).ReturnsAsync(items);
         return booking;
     }
+
+    private const string ChargeId = "pi_123";
+
+    /// <summary>A pending payment with a charge at the provider; the provider answers a cancel with <paramref name="cancelAnswer"/>.</summary>
+    private Payment GivenPendingPayment(Booking booking, ChargeStatus cancelAnswer = ChargeStatus.Cancelled)
+    {
+        var payment = new Payment
+        {
+            BookingId = booking.Id,
+            Amount = booking.TotalAmount,
+            Currency = "brl",
+            ProviderPaymentId = ChargeId
+        };
+        _payments.Setup(p => p.GetActiveForBookingAsync(booking.Id, It.IsAny<CancellationToken>())).ReturnsAsync(payment);
+        _payments.Setup(p => p.MarkCancelledAsync(payment.Id, It.IsAny<DateTime>(), It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        _provider
+            .Setup(p => p.CancelChargeAsync(ChargeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Charge(ChargeId, "secret", cancelAnswer, payment.Amount, "brl"));
+        return payment;
+    }
+
+    private void GivenProviderDown() =>
+        _provider
+            .Setup(p => p.CancelChargeAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new PaymentProviderException("down", new HttpRequestException()));
 
     private static CreateBookingRequest Request(Event ev, IEnumerable<Guid>? ticketIds = null, params GeneralAdmissionItem[] ga) =>
         new() { EventId = ev.Id, TicketIds = ticketIds?.ToList() ?? [], GeneralAdmission = [.. ga] };
@@ -509,7 +540,110 @@ public class BookingServiceTests : IDisposable
         Assert.Equal(BookingStatus.Expired, booking.Status);
     }
 
+    [Fact]
+    public async Task Cancel_CancelsThePendingChargeFirst_ThenReleasesTickets()
+    {
+        var booking = GivenBooking(Buyer);
+        var payment = GivenPendingPayment(booking);
+        using var cancelled = Counter("ticketing.payments.cancelled");
+
+        var result = await _service.CancelAsync(booking.Id, Buyer);
+
+        Assert.Equal(BookingStatus.Cancelled, result.Data!.Status);
+        _provider.Verify(p => p.CancelChargeAsync(ChargeId, It.IsAny<CancellationToken>()), Times.Once);
+        _payments.Verify(p => p.MarkCancelledAsync(payment.Id, Now.UtcDateTime, It.IsAny<CancellationToken>()), Times.Once);
+        _bookings.Verify(b => b.ReleaseTicketsAsync(booking.Id, It.IsAny<CancellationToken>()), Times.Once);
+        Assert.Equal(1, Total(cancelled));
+    }
+
+    [Fact]
+    public async Task Cancel_CancelsAPaymentWithoutCharge_OnlyInTheDatabase()
+    {
+        var booking = GivenBooking(Buyer);
+        var payment = GivenPendingPayment(booking);
+        payment.ProviderPaymentId = null;
+
+        var result = await _service.CancelAsync(booking.Id, Buyer);
+
+        Assert.Equal(BookingStatus.Cancelled, result.Data!.Status);
+        _provider.Verify(p => p.CancelChargeAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+        _payments.Verify(p => p.MarkCancelledAsync(payment.Id, Now.UtcDateTime, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Theory]
+    [InlineData(ChargeStatus.Succeeded)]
+    [InlineData(ChargeStatus.Pending)]
+    public async Task Cancel_FailsWithPaymentInProgress_WhenTheChargeWasAlreadyPaid(ChargeStatus chargeStatus)
+    {
+        var booking = GivenBooking(Buyer);
+        GivenPendingPayment(booking, cancelAnswer: chargeStatus);
+
+        var result = await _service.CancelAsync(booking.Id, Buyer);
+
+        Assert.Equal(ErrorCode.PaymentInProgress, result.Error);
+        Assert.Equal(BookingStatus.Pending, booking.Status);
+        _payments.Verify(p => p.MarkCancelledAsync(It.IsAny<Guid>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()), Times.Never);
+        _bookings.Verify(b => b.ReleaseTicketsAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Cancel_FailsWithPaymentProviderUnavailable_AndKeepsTheBooking()
+    {
+        var booking = GivenBooking(Buyer);
+        GivenPendingPayment(booking);
+        GivenProviderDown();
+
+        var result = await _service.CancelAsync(booking.Id, Buyer);
+
+        Assert.Equal(ErrorCode.PaymentProviderUnavailable, result.Error);
+        Assert.Equal(BookingStatus.Pending, booking.Status);
+        _payments.Verify(p => p.MarkCancelledAsync(It.IsAny<Guid>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()), Times.Never);
+        _bookings.Verify(b => b.ReleaseTicketsAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
     // ---- GetById ----
+
+    [Fact]
+    public async Task GetById_Expiring_CancelsThePendingCharge()
+    {
+        var booking = GivenBooking(Buyer, expiresAt: Now.UtcDateTime.AddMinutes(-1));
+        var payment = GivenPendingPayment(booking);
+
+        var result = await _service.GetByIdAsync(booking.Id, Buyer);
+
+        Assert.Equal(BookingStatus.Expired, result.Data!.Status);
+        _provider.Verify(p => p.CancelChargeAsync(ChargeId, It.IsAny<CancellationToken>()), Times.Once);
+        _payments.Verify(p => p.MarkCancelledAsync(payment.Id, Now.UtcDateTime, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task GetById_DoesNotExpire_WhenTheChargeWasAlreadyPaid()
+    {
+        var booking = GivenBooking(Buyer, expiresAt: Now.UtcDateTime.AddMinutes(-1));
+        GivenPendingPayment(booking, cancelAnswer: ChargeStatus.Succeeded);
+        using var expired = Counter("ticketing.bookings.expired");
+
+        var result = await _service.GetByIdAsync(booking.Id, Buyer);
+
+        // Left for the webhook, which sells it if the tickets are still the booking's.
+        Assert.Equal(BookingStatus.Pending, result.Data!.Status);
+        _bookings.Verify(b => b.ReleaseTicketsAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+        Assert.Equal(0, Total(expired));
+    }
+
+    [Fact]
+    public async Task GetById_ExpiresAnyway_WhenTheProviderIsDown()
+    {
+        var booking = GivenBooking(Buyer, expiresAt: Now.UtcDateTime.AddMinutes(-1));
+        GivenPendingPayment(booking);
+        GivenProviderDown();
+
+        var result = await _service.GetByIdAsync(booking.Id, Buyer);
+
+        // The payment stays pending: if that charge gets paid, the webhook refunds it.
+        Assert.Equal(BookingStatus.Expired, result.Data!.Status);
+        _payments.Verify(p => p.MarkCancelledAsync(It.IsAny<Guid>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
 
     [Fact]
     public async Task GetById_MarksDueBookingAsExpired()

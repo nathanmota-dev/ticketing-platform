@@ -30,6 +30,23 @@ public interface IPaymentRepository
     Task<bool> MarkSucceededAsync(Guid paymentId, DateTime now, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Moves the payment from pending to cancelled, only if it's still pending. Runs right away. Returns whether it did.
+    /// </summary>
+    Task<bool> MarkCancelledAsync(Guid paymentId, DateTime now, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Moves a payment that was paid too late (still pending, or cancelled here while the charge was paid) to
+    /// refunded. Runs right away. Returns whether it did: false means another delivery already did it.
+    /// </summary>
+    Task<bool> MarkRefundedAsync(Guid paymentId, DateTime now, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Records why the last attempt was declined, only if the payment is still pending (the buyer can try again).
+    /// Runs right away.
+    /// </summary>
+    Task SetLastErrorAsync(Guid paymentId, string? error, DateTime now, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Records the provider's id on the payment, if it has none yet. Runs right away. Two checkouts of the same payment
     /// get the same charge (same idempotency key), so whichever writes first, the value is the same.
     /// </summary>

@@ -54,7 +54,9 @@ public class PaymentServiceTests : IDisposable
             .ReturnsAsync(new Charge(ChargeId, Secret, ChargeStatus.Pending, 550m, "brl"));
 
         var metrics = new TicketingMetrics(_meterFactory);
-        var holds = new BookingHolds(_bookings.Object, _ticketLock.Object, metrics, NullLogger<BookingHolds>.Instance);
+        var holds = new BookingHolds(
+            _bookings.Object, _payments.Object, _provider.Object, _ticketLock.Object, metrics,
+            NullLogger<BookingHolds>.Instance);
         _service = new PaymentService(
             _provider.Object, _payments.Object, _bookings.Object, holds, time.Object, metrics,
             NullLogger<PaymentService>.Instance);
@@ -112,6 +114,14 @@ public class PaymentServiceTests : IDisposable
 
     private static PaymentEvent Paid(Payment payment, decimal? amount = null, string currency = "brl") =>
         new(PaymentEventType.Succeeded, ChargeId, payment.Id, amount ?? payment.Amount, currency, null);
+
+    private void GivenRefund()
+    {
+        _provider
+            .Setup(p => p.RefundAsync(It.IsAny<RefundInput>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Refund("re_123", RefundStatus.Succeeded));
+        _payments.Setup(p => p.MarkRefundedAsync(It.IsAny<Guid>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>())).ReturnsAsync(true);
+    }
 
     private void VerifyNothingCharged() =>
         _provider.Verify(p => p.CreateChargeAsync(It.IsAny<CreateChargeInput>(), It.IsAny<CancellationToken>()), Times.Never);
@@ -335,13 +345,10 @@ public class PaymentServiceTests : IDisposable
         _bookings.Verify(b => b.BeginTransactionAsync(It.IsAny<CancellationToken>()), Times.Never);
     }
 
-    [Theory]
-    [InlineData(PaymentEventType.Unknown)]
-    [InlineData(PaymentEventType.Failed)]
-    [InlineData(PaymentEventType.Cancelled)]
-    public async Task Webhook_IgnoresEventsItDoesNotHandle(PaymentEventType type)
+    [Fact]
+    public async Task Webhook_IgnoresEventsItDoesNotHandle()
     {
-        GivenWebhook(new PaymentEvent(type, ChargeId, null, 550m, "brl", "declined"));
+        GivenWebhook(new PaymentEvent(PaymentEventType.Unknown, string.Empty, null, 0, string.Empty, null));
 
         var result = await _service.HandleWebhookAsync("payload", "signature");
 
@@ -433,13 +440,15 @@ public class PaymentServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task Webhook_RollsBack_WhenTheBookingNoLongerHoldsEveryTicket()
+    public async Task Webhook_Paid_RollsBackAndRefunds_WhenTheBookingNoLongerHoldsEveryTicket()
     {
-        var booking = GivenBooking(Buyer);
+        var booking = GivenBooking(Buyer, expiresAt: Now.UtcDateTime.AddMinutes(-1));
         var payment = GivenPayment(booking);
         GivenWebhook(Paid(payment));
+        GivenRefund();
         _bookings.Setup(b => b.SellTicketsAsync(booking.Id, It.IsAny<CancellationToken>())).ReturnsAsync(1);
         using var succeeded = Counter("ticketing.payments.succeeded");
+        using var refunded = Counter("ticketing.payments.refunded_late");
 
         var result = await _service.HandleWebhookAsync("payload", "signature");
 
@@ -447,6 +456,110 @@ public class PaymentServiceTests : IDisposable
         VerifyNotConfirmed(booking);
         _transaction.Verify(t => t.DisposeAsync(), Times.Once);
         _ticketLock.Verify(l => l.ReleaseAsync(It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<TicketLockOwner>()), Times.Never);
+        _provider.Verify(p => p.RefundAsync(
+            new RefundInput(payment.Id, ChargeId, payment.Amount), It.IsAny<CancellationToken>()), Times.Once);
+        _payments.Verify(p => p.MarkRefundedAsync(payment.Id, Now.UtcDateTime, It.IsAny<CancellationToken>()), Times.Once);
         Assert.Equal(0, Total(succeeded));
+        Assert.Equal(1, Total(refunded));
+    }
+
+    [Fact]
+    public async Task Webhook_Paid_Refunds_WhenThePaymentWasCancelled()
+    {
+        var booking = GivenBooking(Buyer, BookingStatus.Cancelled);
+        var payment = GivenPayment(booking, providerId: null, status: PaymentStatus.Cancelled);
+        GivenWebhook(Paid(payment));
+        GivenRefund();
+
+        var result = await _service.HandleWebhookAsync("payload", "signature");
+
+        Assert.True(result.IsSuccess);
+        _payments.Verify(p => p.MarkSucceededAsync(It.IsAny<Guid>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()), Times.Never);
+        _provider.Verify(p => p.RefundAsync(
+            new RefundInput(payment.Id, ChargeId, payment.Amount), It.IsAny<CancellationToken>()), Times.Once);
+        _payments.Verify(p => p.MarkRefundedAsync(payment.Id, Now.UtcDateTime, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task Webhook_Paid_FailsWithPaymentProviderUnavailable_WhenTheRefundFails()
+    {
+        var booking = GivenBooking(Buyer);
+        var payment = GivenPayment(booking);
+        GivenWebhook(Paid(payment));
+        _bookings.Setup(b => b.SellTicketsAsync(booking.Id, It.IsAny<CancellationToken>())).ReturnsAsync(0);
+        _provider
+            .Setup(p => p.RefundAsync(It.IsAny<RefundInput>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new PaymentProviderException("down", new HttpRequestException()));
+
+        var result = await _service.HandleWebhookAsync("payload", "signature");
+
+        // 502: the provider sends the event again, and the payment is still pending to be refunded then.
+        Assert.Equal(ErrorCode.PaymentProviderUnavailable, result.Error);
+        _payments.Verify(p => p.MarkRefundedAsync(It.IsAny<Guid>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()), Times.Never);
+        VerifyNotConfirmed(booking);
+    }
+
+    [Theory]
+    [InlineData(PaymentStatus.Succeeded)]
+    [InlineData(PaymentStatus.Refunded)]
+    public async Task Webhook_Paid_DeliveredAgainAfterItWasHandled_DoesNotRefund(PaymentStatus status)
+    {
+        var booking = GivenBooking(Buyer, BookingStatus.Expired);
+        var payment = GivenPayment(booking, status: status);
+        GivenWebhook(Paid(payment));
+        _payments.Setup(p => p.MarkSucceededAsync(payment.Id, It.IsAny<DateTime>(), It.IsAny<CancellationToken>())).ReturnsAsync(false);
+
+        var result = await _service.HandleWebhookAsync("payload", "signature");
+
+        Assert.True(result.IsSuccess);
+        _provider.Verify(p => p.RefundAsync(It.IsAny<RefundInput>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Webhook_Failed_RecordsTheError_AndKeepsThePaymentPending()
+    {
+        var booking = GivenBooking(Buyer);
+        var payment = GivenPayment(booking);
+        GivenWebhook(new PaymentEvent(PaymentEventType.Failed, ChargeId, payment.Id, payment.Amount, "brl", "Your card was declined."));
+        using var failed = Counter("ticketing.payments.failed");
+
+        var result = await _service.HandleWebhookAsync("payload", "signature");
+
+        Assert.True(result.IsSuccess);
+        _payments.Verify(p => p.SetLastErrorAsync(
+            payment.Id, "Your card was declined.", Now.UtcDateTime, It.IsAny<CancellationToken>()), Times.Once);
+        _payments.Verify(p => p.MarkCancelledAsync(It.IsAny<Guid>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()), Times.Never);
+        VerifyNotConfirmed(booking);
+        Assert.Equal(1, Total(failed));
+    }
+
+    [Fact]
+    public async Task Webhook_Cancelled_CancelsThePendingPayment()
+    {
+        var booking = GivenBooking(Buyer);
+        var payment = GivenPayment(booking);
+        GivenWebhook(new PaymentEvent(PaymentEventType.Cancelled, ChargeId, payment.Id, payment.Amount, "brl", null));
+        _payments.Setup(p => p.MarkCancelledAsync(payment.Id, It.IsAny<DateTime>(), It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        using var cancelled = Counter("ticketing.payments.cancelled");
+
+        var result = await _service.HandleWebhookAsync("payload", "signature");
+
+        Assert.True(result.IsSuccess);
+        _payments.Verify(p => p.MarkCancelledAsync(payment.Id, Now.UtcDateTime, It.IsAny<CancellationToken>()), Times.Once);
+        Assert.Equal(1, Total(cancelled));
+    }
+
+    [Fact]
+    public async Task Webhook_Cancelled_DeliveredAgain_CountsNothing()
+    {
+        var booking = GivenBooking(Buyer, BookingStatus.Cancelled);
+        var payment = GivenPayment(booking, status: PaymentStatus.Cancelled);
+        GivenWebhook(new PaymentEvent(PaymentEventType.Cancelled, ChargeId, payment.Id, payment.Amount, "brl", null));
+        using var cancelled = Counter("ticketing.payments.cancelled");
+
+        var result = await _service.HandleWebhookAsync("payload", "signature");
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(0, Total(cancelled));
     }
 }

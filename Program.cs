@@ -55,6 +55,12 @@ builder.Services.AddOptions<TicketSettings>()
         settings => settings.MinPrice >= TicketSettings.ProviderMinimumCharge,
         $"Tickets:MinPrice must be at least {TicketSettings.ProviderMinimumCharge} (Stripe's minimum charge in BRL).")
     .ValidateOnStart();
+builder.Services.AddOptions<BookingSettings>()
+    .BindConfiguration(BookingSettings.SectionName)
+    .Validate(
+        settings => settings.HoldMinutes >= BookingSettings.MinHoldMinutes,
+        $"Bookings:HoldMinutes must be at least {BookingSettings.MinHoldMinutes} (the checkout needs a minute left to pay).")
+    .ValidateOnStart();
 builder.Services.AddScoped<IBookingRepository, BookingRepository>();
 builder.Services.AddScoped<IBookingService, BookingService>();
 
