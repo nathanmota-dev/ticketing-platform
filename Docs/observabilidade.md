@@ -163,8 +163,11 @@ Configuração em `Common/Telemetry/TelemetryExtensions.cs`, chamada no `Program
 | `ticketing_bookings_confirmed_total` | Reserva paga e confirmada. |
 | `ticketing_payments_created_total` | Pagamentos criados no Stripe pelo checkout. |
 | `ticketing_payments_succeeded_total` | Pagamentos confirmados pelo webhook. |
+| `ticketing_payments_failed_total` | Tentativas recusadas (ou Pix vencido); o pagamento continua pendente e pode ser pago de novo. |
+| `ticketing_payments_cancelled_total` | Pagamentos cancelados antes de serem pagos (booking cancelada ou expirada). |
+| `ticketing_payments_refunded_late_total` | Pagamentos que chegaram depois de a booking perder os tickets, e foram estornados. |
 | `ticketing_bookings_cancelled_total` | Reserva cancelada pelo usuário. |
-| `ticketing_bookings_expired_total` | Reserva cujo prazo de 10 min acabou. A expiração é preguiçosa (acontece quando alguém lê a reserva), então o contador sobe nessa hora. |
+| `ticketing_bookings_expired_total` | Reserva cujo prazo (`Bookings:HoldMinutes`, padrão 10 min) acabou. A expiração é preguiçosa (acontece quando alguém lê a reserva), então o contador sobe nessa hora. |
 | `ticketing_ticket_lock_conflicts_total` | Reserva barrada pelo lock no Redis, antes do banco. Também conta em `reserve_conflicts`; a razão entre os dois mostra quanto da disputa o Redis segura. |
 | `ticketing_ticket_lock_unavailable_total` | Chamada ao lock que não alcançou o Redis. A reserva seguiu só com o banco (fail-open). Acima de zero, o Redis está fora do ar. |
 

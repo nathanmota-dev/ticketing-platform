@@ -1,14 +1,13 @@
-# Pagamentos com Stripe (proposta)
-
-> O pagamento é pelo Stripe em modo de teste, dividido em **3 PRs**. O **PR 1** (tabela `payments` e preço mínimo do ticket) e o **PR 2** (checkout, webhook `succeeded` e idempotência) estão feitos. O PR 3 (caminho triste) está descrito aqui para ser implementado depois.
+# Pagamentos com Stripe
 
 ## Resumo
 
-- A API cria um **PaymentIntent** no Stripe, e o front paga direto no Stripe (Stripe.js, com o `clientSecret`). O cartão **nunca passa pela API**.
-- O PaymentIntent aceita **cartão e Pix**. A conta Stripe é do Brasil e a moeda é BRL. Boleto fica de fora.
-- Quem confirma a compra é o **webhook** do Stripe, não a resposta do checkout. No Pix isso é obrigatório: o pagamento acontece no app do banco, minutos depois.
+- O pagamento usa o Stripe, em modo de teste em dev. A API cria um **PaymentIntent** (PI) e o front paga direto no Stripe com o Stripe.js e o `clientSecret`. O cartão **nunca passa pela API**.
+- O PaymentIntent aceita **cartão e Pix**. A conta Stripe é do Brasil e a moeda é BRL. Boleto não é aceito.
+- Quem confirma a compra é o **webhook** do Stripe, e não a resposta do checkout. No Pix isso é obrigatório, porque o pagamento acontece no app do banco minutos depois.
 - A tabela **`payments`** guarda cada tentativa de pagamento de uma booking. O schema está em [`eventos-e-reservas.md`](eventos-e-reservas.md#payments).
-- O ticket tem **preço mínimo** (`Tickets:MinPrice`, padrão R$ 1,00), para toda booking passar do mínimo de cobrança do Stripe.
+- Ao cancelar ou expirar uma booking, a API cancela o PaymentIntent pendente no Stripe antes de soltar os tickets. Um pagamento que chega depois que a booking perdeu os tickets é **estornado**.
+- O ticket tem **preço mínimo** (`Tickets:MinPrice`, padrão R$ 1,00), para que toda booking passe do mínimo de cobrança do Stripe.
 
 ## Fluxo de compra
 
@@ -20,45 +19,187 @@ sequenceDiagram
     participant S as Stripe
 
     C->>A: POST /api/bookings { ticketIds }
-    A->>DB: booking pending, tickets reserved (10 min)
+    A->>DB: booking pending, tickets reserved (hold de Bookings:HoldMinutes)
     A-->>C: 201 booking pending
 
     C->>A: POST /api/bookings/{id}/checkout
     A->>DB: payment pending (no máximo 1 ativo por booking)
     A->>S: cria PaymentIntent (idempotency key = payment.id)
     S-->>A: pi_... + client_secret
+    A->>DB: grava o pi_ no payment
     A-->>C: 200 { clientSecret, publishableKey, amount, expiresAt }
 
     C->>S: paga com Stripe.js (cartão ou Pix)
-    S->>A: webhook payment_intent.succeeded (assinado)
-    A->>DB: payment succeeded, tickets sold, booking confirmed (1 transação)
-    A-->>S: 200
+
+    alt pagamento aprovado
+        S->>A: webhook payment_intent.succeeded (assinado)
+        alt tickets ainda com a booking
+            A->>DB: payment succeeded, tickets sold, booking confirmed (1 transação)
+            A-->>S: 200
+        else tickets tomados ou payment cancelado
+            A->>DB: rollback
+            A->>S: refund (idempotency key = refund-{paymentId})
+            A->>DB: payment refunded
+            A-->>S: 200 (502 se o refund falhar, e o Stripe reenvia)
+        end
+    else cartão recusado ou Pix vencido
+        S->>A: webhook payment_intent.payment_failed
+        A->>DB: grava payments.last_error (payment continua pending)
+        A-->>S: 200
+        Note over C,S: o user tenta de novo com o mesmo PaymentIntent
+    end
+
+    opt user cancela, ou a booking vence sem pagamento
+        C->>A: POST /api/bookings/{id}/cancel (ou GET depois do hold)
+        A->>S: cancela o PaymentIntent
+        alt PI cancelado
+            A->>DB: payment cancelled, tickets livres, booking cancelled/expired
+            S->>A: webhook payment_intent.canceled (nada a mudar)
+        else PI já pago
+            A-->>C: 409 PaymentInProgress (o webhook confirma ou estorna)
+        end
+    end
 
     C->>A: GET /api/bookings/{id} (até ver confirmed)
 ```
 
-- O `userId` continua vindo da sessão (cookie), nunca do body.
-- O front consulta a booking até ver `confirmed`. Depois, o SSE avisa sem o front precisar perguntar (fora destes PRs).
+- O `userId` vem da sessão (cookie), nunca do body.
+- O front consulta a booking até ver `confirmed`. Mais tarde, o SSE vai avisar sem o front precisar perguntar.
+
+### Estados do payment
+
+```mermaid
+stateDiagram-v2
+    [*] --> pending: checkout
+    pending --> pending: payment_failed (grava last_error)
+    pending --> succeeded: succeeded, tickets ainda com a booking
+    pending --> cancelled: cancel ou expiração da booking / payment_intent.canceled
+    pending --> refunded: succeeded, tickets tomados
+    cancelled --> refunded: succeeded de um PI cancelado só no banco
+    succeeded --> [*]
+    refunded --> [*]
+```
+
+Toda mudança de estado é um **update condicional** ao estado atual (`WHERE status = ...`). Reprocessar um evento não muda nada, e por isso não existe tabela de eventos processados.
+
+## Como foi implementado
+
+### Camadas
+
+O Stripe fica atrás de uma interface. Outro provider (Mercado Pago, Pagar.me...) seria só mais uma implementação:
+
+```
+BookingsController / PaymentsController
+        │
+BookingService / PaymentService    regras: checkout, webhook, cancel, payments, tickets, booking
+        │
+BookingHolds                       o que os dois serviços dividem: expiração, soltar tickets, cancelar o PI
+        │  recebem IPaymentProvider por injeção
+IPaymentProvider                   contrato neutro (Services/Payments/IPaymentProvider.cs)
+        │
+StripePaymentProvider              a única classe que conhece o Stripe.net
+```
+
+- **`IPaymentProvider`**: `CreateChargeAsync`, `GetChargeAsync`, `CancelChargeAsync`, `RefundAsync` e `ParseWebhook`, mais `Name` e `PublicKey`.
+- **Tipos neutros** (`PaymentProviderTypes.cs`): `CreateChargeInput`, `Charge`, `RefundInput`, `Refund` e `PaymentEvent`, este com `PaymentEventType` `Succeeded | Failed | Cancelled | Unknown`. Os valores são em reais (`decimal`), e a conversão para centavos é do provider.
+- **Erros do provider:** erro de rede, timeout, 429, 409 (mesma idempotency key ainda em andamento) e 5xx viram `PaymentProviderException`, e a API responde `502 PaymentProviderUnavailable`. Um 4xx é bug e vira `500`.
+- **Trocar de provider:** implementar `IPaymentProvider` e trocar o registro no `Program.cs`. A rota do webhook é por provider (`/api/payments/stripe/webhook`), porque cada um assina de um jeito.
+- **Cancelar o PI fica no `BookingHolds`:** o `BookingService` (cancel) e o `PaymentService` (webhook) dependem dele. Pôr essa lógica no `PaymentService` criaria um ciclo, porque o `PaymentService` já depende do `BookingHolds`.
+
+### Checkout
+
+`POST /api/bookings/{id}/checkout` (dono da booking ou admin).
+
+**Validações:**
+
+| Condição | Resposta |
+|---|---|
+| A booking não é do user | `404 BookingNotFound` |
+| A booking está vencida | `409 BookingExpired` |
+| A booking não está `pending` | `409 InvalidBookingStatus` |
+| O evento não está `published` | `409 InvalidEventStatus` |
+| O total fica abaixo de R$ 0,50 | `409 BookingBelowMinimumCharge` |
+| Faltam menos de 60 s de hold | `409 HoldTooShort` |
+
+**É idempotente:**
+- Se a booking já tem payment `pending`, a API busca o PI no Stripe e devolve o mesmo `clientSecret`.
+- Se dois checkouts correm juntos, o segundo esbarra no índice único parcial `ix_payments_booking_id_active`, relê o payment existente e devolve o mesmo.
+
+**A ordem:**
+1. Grava o payment `pending`, ainda sem `provider_payment_id`, e faz commit antes de chamar o Stripe.
+2. Cria o PI com:
+   - `idempotencyKey = payment.id`
+   - `amount` em centavos e `currency = brl`
+   - `allowed_payment_method_types = [card, pix]`
+   - Pix com `expires_at` = fim do hold
+   - `metadata { bookingId, paymentId }`
+3. Grava o `pi_...` com update condicional (`WHERE provider_payment_id IS NULL`).
+
+Se o Stripe falhar no meio, a API devolve `502`. O próximo checkout repete a mesma key e recebe o mesmo PI, sem cobrar duas vezes.
+
+O `client_secret` não é gravado: vem do Stripe a cada checkout. A resposta é `{ paymentId, clientSecret, publishableKey, amount, currency, expiresAt }`.
+
+### Webhook
+
+`POST /api/payments/stripe/webhook` (`[AllowAnonymous]`, `PaymentsController`).
+
+- A API lê o body cru e valida a assinatura (`EventUtility.ConstructEvent`). Assinatura inválida dá `400 InvalidWebhookSignature`.
+- O payment é encontrado pelo `pi_...`. Se o webhook chegar antes de o `pi_` ser gravado, a busca usa o `metadata.paymentId`.
+- Payment desconhecido, valor ou moeda diferentes, ou um evento que a API não trata: a API loga, responde `200` e nada muda.
+
+| Evento | O que a API faz |
+|---|---|
+| `payment_intent.succeeded` | Numa transação: payment `pending → succeeded`, tickets `reserved → sold` (`WHERE booking_id = @id AND status = 'reserved'`, sem olhar o `reserved_until`) e booking `confirmed`. Depois do commit, solta o lock do Redis. |
+| `succeeded`, mas nem todos os tickets estão com a booking | A transação volta e a API estorna: `refund` com `idempotencyKey = refund-{paymentId}`, e o payment vira `refunded`. |
+| `succeeded` de um payment `cancelled` | Estorna. É o caso de um PI cancelado só no banco, porque o checkout caiu antes de gravar o `pi_`, e que depois foi pago. |
+| `succeeded` de um payment `succeeded` ou `refunded` | É entrega repetida: `200` e nada muda. |
+| `payment_intent.payment_failed` | Grava o `last_error` (só se `pending`). O payment continua `pending`: o PI volta a `requires_payment_method` e o user tenta de novo. No Pix, significa QR vencido. |
+| `payment_intent.canceled` | Payment `pending → cancelled`, se ainda não estiver. O cancel da API já marca; um cancel feito pelo Dashboard cai aqui. |
+
+- Se o estorno falhar no Stripe, o webhook devolve `502` e o Stripe reenvia. O retry usa a mesma idempotency key, então não há estorno duplo.
+- Um cancel que roda junto com o webhook esbarra no `xmin` da booking. Só um dos dois vence: a booking termina `confirmed` ou `cancelled`, nunca as duas coisas.
+
+### Cancel e expiração
+
+`BookingHolds.CancelPaymentAsync` roda fora de transação, porque é uma chamada HTTP. Ele lê o payment ativo da booking:
+- Se o payment está `pending` e tem `pi_`, cancela o PI no Stripe. Se o Stripe confirma o cancelamento, o payment vira `cancelled`.
+- Se o payment está `pending` sem `pi_` (o checkout caiu no meio), cancela só no banco.
+- Cancelar no Stripe um PI já `succeeded`, `processing` ou `canceled` dá `400 payment_intent_unexpected_state`. Nesse caso o provider relê o PI e devolve o estado real, sem lançar exceção.
+
+Cada fluxo trata o resultado de um jeito:
+
+| Fluxo | PI cancelado | PI já pago (ou `processing`) | Stripe fora |
+|---|---|---|---|
+| **Cancel** (`POST /api/bookings/{id}/cancel`) | Solta os tickets e a booking vira `cancelled` | `409 PaymentInProgress`: a booking fica como está e o webhook a confirma | `502 PaymentProviderUnavailable`, a booking **não** é cancelada e o user tenta de novo |
+| **Expiração preguiçosa** (`GET /api/bookings/{id}`, checkout e cancel de uma booking vencida) | Solta os tickets e a booking vira `expired` | A booking **não expira**: fica para o webhook vender, ou estornar se alguém pegou os tickets | Expira mesmo assim; se o PI for pago depois, o webhook estorna |
+| **Expiração em lote** (`GET /api/bookings/me`) | Não chama o Stripe | Não chama o Stripe | Não chama o Stripe |
+
+Na expiração em lote, se alguém pagar um PI esquecido, o webhook estorna. Uma booking `confirmed` não pode ser cancelada: o cancel devolve `409 InvalidBookingStatus`.
+
+### Hold configurável
+
+- O hold vem de `Bookings:HoldMinutes` (`BookingSettings`, padrão 10). O mesmo valor define o `expires_at` da booking e o TTL do lock no Redis.
+- A API não sobe com menos de 2 minutos, porque o checkout e o Pix exigem pelo menos 1 min de hold. Em dev, com 2, dá para testar a expiração sem esperar 10 min.
 
 ## Decisões
 
 ### PaymentIntent, com cartão e Pix
 
-- O **PaymentIntent** deixa a API controlar o prazo e o valor, e o front usa o Payment Element do Stripe, que mostra cartão e Pix.
-- A **Checkout Session** (página hospedada pelo Stripe) foi descartada: o prazo mínimo dela é de 30 min, e o hold é de 10.
-- No **Pix**, o QR code vence junto com o hold: `payment_method_options.pix.expires_at` recebe o `expires_at` da booking. O Stripe exige pelo menos 60 s, então o checkout recusa quando falta menos de 1 min (`409 HoldTooShort`). Pix vencido chega como `payment_intent.payment_failed`.
-- O `expires_at` é usado em vez do `expires_after_seconds` por causa da idempotência: o Stripe recusa uma idempotency key repetida com parâmetros diferentes, e o "tempo que falta" muda a cada retry. O `expires_at` é fixo.
+- O **PaymentIntent** deixa a API controlar o prazo e o valor. O front usa o Payment Element do Stripe, que mostra cartão e Pix.
+- A **Checkout Session** (página hospedada pelo Stripe) foi descartada, porque o prazo mínimo dela é de 30 min e o hold é de 10.
+- No **Pix**, o QR code vence junto com o hold: `payment_method_options.pix.expires_at` recebe o `expires_at` da booking. O Stripe exige pelo menos 60 s, por isso o `409 HoldTooShort`. Um Pix vencido chega como `payment_intent.payment_failed`.
+- A API usa o `expires_at`, e não o `expires_after_seconds`, por causa da idempotência. O Stripe recusa uma idempotency key repetida com parâmetros diferentes, e o "tempo que falta" muda a cada retry. O `expires_at` é fixo.
 
 ### Pagamento atrasado: vende se o ticket ainda está com a booking
 
-O hold é de 10 min e **não ganha tolerância**. Às 10:10 o ticket já conta como livre e qualquer pessoa pode reservá-lo. Mas a marca da booking (`tickets.booking_id`) só sai quando alguém reserva por cima ou quando a booking é marcada `expired`.
+O hold **não ganha tolerância**. Quando ele acaba, o ticket já conta como livre e qualquer pessoa pode reservá-lo. Mas a marca da booking no ticket (`tickets.booking_id`) só sai em dois casos: quando alguém reserva por cima, ou quando a booking é marcada `expired`.
 
-Quando o webhook de um pagamento chega depois do `expires_at` (por exemplo, a Ana confirmou o cartão aos 10:09:59 e o 3D Secure terminou aos 10:11), a API olha o estado do ticket naquele instante:
+O webhook pode chegar depois do `expires_at`. Por exemplo: a Ana confirma o cartão às 10:09:59 e o 3D Secure só termina às 10:11. Nesse caso, a API olha o estado do ticket naquele instante:
 
 | Situação no webhook | O que acontece |
 |---|---|
-| Os tickets ainda têm `booking_id` = booking e `status = reserved` (ninguém pegou) | vende para quem pagou |
-| Algum ticket foi reservado por outra pessoa, ou a booking foi cancelada/expirada | estorna, e o payment vira `refunded` |
+| Os tickets ainda têm `booking_id` = booking e `status = reserved` (ninguém pegou) | Vende para quem pagou |
+| Algum ticket foi reservado por outra pessoa, ou a booking foi cancelada/expirada | Estorna, e o payment vira `refunded` |
 
 Alternativas descartadas:
 
@@ -72,63 +213,49 @@ Alternativas descartadas:
 - A **tolerância** deixa um assento preso até 20 min por alguém que pode ter desistido. Na abertura de vendas, isso significa menos assentos girando.
 - A escolhida segue a regra do projeto: **quem decide é o PostgreSQL**, com um update condicional, e não o relógio.
 
+### Cancelar o PI antes de soltar os tickets
+
+- Se a API soltasse os tickets primeiro, o user ainda conseguiria pagar o PI de uma booking morta, e o webhook teria que estornar.
+- Cancelando o PI primeiro, o Stripe recusa o pagamento. Se o PI já foi pago, o cancel para (`409 PaymentInProgress`) e o webhook decide.
+- A expiração em lote do `/me` é a exceção: ela não chama o Stripe, para que listar as compras não faça várias chamadas HTTP. O estorno do webhook cobre esse caso.
+
 ### Preço mínimo do ticket
 
-- O Stripe cobra no mínimo **R$ 0,50** em BRL (cartão e Pix). O ticket passa a ter preço mínimo **R$ 1,00**.
+- O Stripe cobra no mínimo **R$ 0,50** em BRL (cartão e Pix). Por isso o ticket tem preço mínimo de **R$ 1,00**.
 - O valor fica no appsettings (`Tickets:MinPrice`), para mudar sem deploy de código. A API não sobe com um mínimo abaixo de R$ 0,50.
-- A regra fica no preço do lote (`POST /api/events/{id}/tickets`). Abaixo do mínimo, devolve `400 InvalidParameters` com o campo `price`. Como todo ticket custa pelo menos o mínimo, toda booking passa do mínimo do Stripe.
-- Lotes gravados antes da regra não mudam. Por isso o checkout (PR 2) também recusa booking com total abaixo de R$ 0,50.
-- Ingresso grátis não existe: ingresso tem que ter valor.
-
-### Provider desacoplado
-
-O Stripe fica atrás de uma interface, para outro provider (Mercado Pago, Pagar.me...) ser só mais uma implementação:
-
-```
-BookingsController / PaymentsController
-        │
-PaymentService (IPaymentService)   regras: checkout, webhook, payments, tickets, booking
-        │  recebe IPaymentProvider por injeção
-IPaymentProvider                   contrato neutro (Services/Payments/IPaymentProvider.cs)
-        │
-StripePaymentProvider              a única classe que conhece o Stripe.net
-```
-
-- **`IPaymentProvider`**: `CreateChargeAsync`, `GetChargeAsync`, `RefundAsync`, `ParseWebhook`, mais `Name` e `PublicKey`.
-- **Tipos neutros** (`PaymentProviderTypes.cs`): `CreateChargeInput`, `Charge`, `RefundInput`, `Refund`, `PaymentEvent` (com `PaymentEventType` `Succeeded | Failed | Cancelled | Unknown`). Valores em reais (`decimal`); a conversão para centavos é do provider.
-- Erro de rede, timeout, 429, 409 (mesma idempotency key ainda em andamento) e 5xx viram `PaymentProviderException`, que o checkout devolve como `502 PaymentProviderUnavailable`. Um 4xx é bug e vira `500`.
-- Para trocar de provider: implementar `IPaymentProvider` e trocar o registro no `Program.cs`. A rota do webhook é por provider (`/api/payments/stripe/webhook`), porque cada um assina de um jeito.
-
-### Três PRs
-
-| PR | Escopo |
-|---|---|
-| **1 (feito)** | Tabela `payments`, preço mínimo configurável, docs |
-| **2 (feito)** | Checkout, webhook `succeeded` e idempotência |
-| **3: caminho triste** | Recusa, cancel e expiração cancelando o PI, estorno do pagamento atrasado |
-
-**Ficam fora destes PRs:** a rota de ingresso do user (`GET /api/tickets/me`, com o código do QR) e o RabbitMQ (SSE de assentos e o consumer de hold-expiry). Entram depois.
+- A regra vale no preço do lote (`POST /api/events/{id}/tickets`). Abaixo do mínimo, a API devolve `400 InvalidParameters` com o campo `price`.
+- Lotes gravados antes da regra não mudam. Por isso o checkout também recusa uma booking com total abaixo de R$ 0,50.
+- Não existe ingresso grátis: todo ingresso tem valor.
 
 ## Como o webhook chega
 
 O webhook é o Stripe chamando a API: quando um PaymentIntent muda de estado, os servidores do Stripe fazem um `POST /api/payments/stripe/webhook` com o evento em JSON.
 
-- A rota é **anônima** (o Stripe não tem cookie). Para ninguém forjar um "pi_123 foi pago", o Stripe assina cada chamada com o **`WebhookSecret`** (`whsec_...`, um HMAC do body no header `Stripe-Signature`). A API recalcula a assinatura e recusa com `400` se não bater.
-- **Em dev**, o Stripe não alcança o `localhost`. A Stripe CLI abre uma conexão de saída e repassa os eventos da conta de teste:
+- **A rota é anônima**, porque o Stripe não tem cookie.
+  - Para ninguém forjar um "pi_123 foi pago", o Stripe assina cada chamada com o **`WebhookSecret`** (`whsec_...`): é um HMAC do body, enviado no header `Stripe-Signature`.
+  - A API recalcula a assinatura e recusa com `400` se não bater.
+- **Em dev, o Stripe não alcança o `localhost`.** A Stripe CLI abre uma conexão de saída e repassa os eventos da conta de teste:
   ```bash
   stripe login
   stripe listen --events payment_intent.succeeded,payment_intent.payment_failed,payment_intent.canceled \
     --forward-to localhost:5158/api/payments/stripe/webhook
   ```
-  O `listen` mostra o `whsec_` que vai no `appsettings.json` (é o mesmo a cada `listen` no mesmo computador; `stripe listen --print-secret` mostra de novo). A CLI exige `--events` (ou `--all-snapshot`).
-- A versão da API do evento é a da conta (ou da CLI), que pode ser mais nova que a fixada no Stripe.net. O `ParseWebhook` usa `throwOnApiVersionMismatch: false` e só lê campos do PaymentIntent que toda versão tem.
-- **Em produção**, o endpoint é cadastrado no Dashboard (Developers → Webhooks) com a URL pública e os eventos `payment_intent.succeeded`, `payment_intent.payment_failed` e `payment_intent.canceled` (categoria Payment Intent, não Billing). Esse endpoint tem um `whsec_` próprio, diferente do da CLI.
-- O Stripe entrega **pelo menos uma vez** e às vezes fora de ordem. O mesmo evento pode chegar duas vezes.
+  - O `listen` mostra o `whsec_` que vai no `appsettings.json`. É o mesmo a cada `listen` no mesmo computador, e `stripe listen --print-secret` mostra de novo.
+  - A CLI exige `--events` (ou `--all-snapshot`).
+- **A versão da API no evento** é a da conta (ou da CLI), que pode ser mais nova que a fixada no Stripe.net. Por isso o `ParseWebhook` usa `throwOnApiVersionMismatch: false` e só lê campos do PaymentIntent que toda versão tem.
+- **Em produção**, o endpoint é cadastrado no Dashboard (Developers → Webhooks):
+  - com a URL pública;
+  - com os eventos `payment_intent.succeeded`, `payment_intent.payment_failed` e `payment_intent.canceled` (categoria Payment Intent, não Billing);
+  - esse endpoint tem um `whsec_` próprio, diferente do da CLI.
+- O Stripe entrega **pelo menos uma vez** e às vezes fora de ordem, então o mesmo evento pode chegar duas vezes. Os updates condicionais cobrem isso.
 
-Config (no `appsettings.json.template`; a API não sobe sem as três chaves com os prefixos `pk_`, `sk_` e `whsec_`):
+## Configuração
+
+As chaves estão no `appsettings.json.template`. A API não sobe sem as três chaves do Stripe com os prefixos `pk_`, `sk_` e `whsec_`, com um `MinPrice` abaixo de 0,50 ou com um `HoldMinutes` abaixo de 2.
 
 ```json
 "Tickets": { "MinPrice": 1.00 },
+"Bookings": { "HoldMinutes": 10 },
 "Stripe": {
   "PublishableKey": "pk_test_...",
   "SecretKey": "sk_test_...",
@@ -136,68 +263,56 @@ Config (no `appsettings.json.template`; a API não sobe sem as três chaves com 
 }
 ```
 
-## PR 1: modelagem (feito)
+## Erros
 
-- Tabela `payments` (`Models/Payment.cs`, `PaymentStatus`), migration `CreatePayments`. Colunas, status e índices em [`eventos-e-reservas.md`](eventos-e-reservas.md#payments).
-- Índice único parcial `ix_payments_booking_id_active` (`booking_id WHERE status IN ('Pending', 'Succeeded')`): dois checkouts da mesma booking ao mesmo tempo não criam dois payments ativos.
-- Índice único em `provider_payment_id`: o webhook acha o payment pelo `pi_...`.
-- Preço mínimo do lote (`TicketSettings`, `Tickets:MinPrice`).
-- O `bookings.payment_reference` continua, porque o `confirm` fake ainda o usa. Sai no PR 2.
-- Testes: `PaymentSchemaTests` (os índices num PostgreSQL de verdade) e `TicketDtosValidationTests` (o preço mínimo).
+| Código | Status | Quando |
+|---|---|---|
+| `BookingBelowMinimumCharge` (8000) | 409 | O total da booking fica abaixo de R$ 0,50 |
+| `HoldTooShort` (8001) | 409 | Faltam menos de 60 s de hold no checkout |
+| `InvalidWebhookSignature` (8002) | 400 | A assinatura do webhook não bate |
+| `PaymentProviderUnavailable` (8003) | 502 | O Stripe está fora, no checkout, no cancel ou no estorno do webhook |
+| `PaymentInProgress` (8004) | 409 | O cancel encontra o PI já pago |
 
-## PR 2: caminho feliz (feito)
+## Métricas
 
-**Infra**
-- Pacote `Stripe.net`. `StripeSettings` (`PublishableKey`, `SecretKey`, `WebhookSecret`), validado na subida.
-- `IPaymentProvider` + `StripePaymentProvider` (ver **Provider desacoplado**). O `FakePaymentService` e o `PaymentDetails` saíram.
-- `IPaymentRepository` / `PaymentRepository`. Toda escrita roda na hora e é condicional ao estado atual.
-- `BookingHolds`: o que o `BookingService` e o `PaymentService` dividem (quem vê a booking, a expiração preguiçosa, soltar os tickets e o lock do Redis).
+`ticketing.payments.created`, `ticketing.payments.succeeded`, `ticketing.payments.failed`, `ticketing.payments.cancelled` e `ticketing.payments.refunded_late`. Veja [`observabilidade.md`](observabilidade.md).
 
-**Checkout** (`POST /api/bookings/{id}/checkout`, dono da booking e admin, no lugar do `confirm`)
-- Valida como o `confirm` fazia: booking do user (`404 BookingNotFound`), não vencida (`409 BookingExpired`), `pending` (`409 InvalidBookingStatus`), evento `published` (`409 InvalidEventStatus`). Recusa total abaixo de R$ 0,50 (`409 BookingBelowMinimumCharge`) e hold com menos de 60 s (`409 HoldTooShort`).
-- **Idempotente:** se já existe payment `pending`, busca o PI no Stripe e devolve o mesmo `clientSecret`. Se dois checkouts correm juntos, o segundo esbarra no índice parcial, relê o payment existente e devolve o mesmo.
-- Ordem: grava o payment `pending` (sem `provider_payment_id`, commit antes de chamar o Stripe), cria o PI com `idempotencyKey = payment.id`, `amount` em centavos, `currency = brl`, `allowed_payment_method_types = [card, pix]`, Pix com `expires_at` = fim do hold e `metadata { bookingId, paymentId }`, e grava o `pi_...` com um update condicional (`WHERE provider_payment_id IS NULL`). Se o Stripe falhar no meio (`502 PaymentProviderUnavailable`), o próximo checkout repete a mesma key e recebe o mesmo PI, sem cobrar duas vezes.
-- O `client_secret` não é gravado: vem do Stripe a cada checkout.
-- Resposta: `{ paymentId, clientSecret, publishableKey, amount, currency, expiresAt }`.
+## Testes
 
-**Webhook** (`POST /api/payments/stripe/webhook`, `[AllowAnonymous]`, `PaymentsController`)
-- Lê o body cru e valida a assinatura (`EventUtility.ConstructEvent`). Assinatura inválida: `400 InvalidWebhookSignature`. Evento que a API não trata: `200` e nada muda.
-- `payment_intent.succeeded`:
-  1. Acha o payment pelo `pi_...` (ou pelo `metadata.paymentId`, se o webhook chegar antes do `pi_` ser gravado) e confere `amount` e `currency`. Payment desconhecido ou valor diferente: loga e devolve `200`, sem mudar nada.
-  2. Numa transação: payment `pending → succeeded` com update condicional. Se não estava `pending`, é entrega repetida: `200` sem fazer nada.
-  3. `UPDATE tickets SET status = 'sold', reserved_until = NULL WHERE booking_id = @bookingId AND status = 'reserved'`. Não olha o `reserved_until`: o pagamento atrasado vende se ninguém pegou os tickets.
-  4. Booking `confirmed` e `confirmed_at`. Commit.
-  5. Solta o lock do Redis.
-- Se no passo 3 as linhas não baterem com os itens da booking, a transação volta, o payment continua `pending` e a API loga um warning. O estorno entra no PR 3. A venda duplicada continua impossível (o update condicional barra).
-- Um cancel ao mesmo tempo que o webhook esbarra no `xmin` da booking: o webhook recebe `409`, o Stripe reenvia e o reprocessamento não vende (os tickets já voltaram).
-- **Idempotência por estado:** toda mudança é condicional ao status atual, então reprocessar um evento não muda nada. Sem tabela de eventos processados.
-
-**Limpeza**
-- Saíram `POST /api/bookings/{id}/confirm`, `ConfirmBookingRequest`/`PaymentDetailsRequest`, `bookings.payment_reference` (migration `RemoveBookingPaymentReference`) e o `402 PaymentDeclined`.
-- Error codes novos na faixa `8xxx` (`BookingBelowMinimumCharge`, `HoldTooShort`, `InvalidWebhookSignature`, `PaymentProviderUnavailable`). Métricas `ticketing.payments.created` e `ticketing.payments.succeeded` (sai `ticketing.bookings.payment_declined`).
-- Testes: `PaymentServiceTests` (provider mockado), `StripePaymentProviderTests` (assinatura gerada no teste a partir do secret), `PaymentsControllerTests`, e em `BookingConcurrencyTests` (PostgreSQL de verdade, `FakePaymentProvider`): venda pelo webhook, webhook repetido, 5 checkouts juntos com 1 payment só, pagamento atrasado com o assento livre (vende) e tomado (não vende).
-
-## PR 3: caminho triste (a implementar)
-
-- **Recusa:** `payment_intent.payment_failed` grava o `last_error`. O payment continua `pending`: o PI volta a `requires_payment_method` e o user tenta de novo com o mesmo PI. No Pix, `payment_failed` significa QR vencido.
-- **Cancel** de booking com payment `pending`: cancela o PI no Stripe **antes** de cancelar a booking. Se o Stripe disser que o PI já foi pago, o cancel devolve `409 PaymentInProgress` e o webhook confirma a booking. Payment vira `cancelled`.
-- **Expiração preguiçosa** (`ExpireIfDueAsync`): cancela o PI no Stripe em best effort, fora da transação, e o payment vira `cancelled`. A expiração em lote do `GET /api/bookings/me` não chama o Stripe; se alguém pagar um PI esquecido, o webhook estorna.
-- **`payment_intent.canceled`:** payment `pending → cancelled`, se ainda não estiver.
-- **Pagamento atrasado com ticket tomado:** no webhook `succeeded`, quando os tickets não batem, faz o estorno (`refund` com `idempotencyKey = refund-{paymentId}`) e marca o payment `refunded`. O `IPaymentService` ganha `CancelIntentAsync` e `RefundAsync`.
-- Métricas: `payment.refunded_late`, `payment.cancelled`.
-- Testes de concorrência (Testcontainers): webhook × cancel da mesma booking, webhook atrasado com o assento tomado por outro user (estorno) e com o assento livre (vende).
+- **`PaymentServiceTests`**, com o provider mockado: checkout, idempotência, webhook aprovado, recusa, cancel, estorno, estorno com o Stripe fora e entrega repetida.
+- **`BookingServiceTests`:** cancel e expiração com o PI pendente, já pago e com o Stripe fora.
+- **`StripePaymentProviderTests`:** a assinatura do webhook, gerada no teste a partir do secret. Também o cancel com o `IStripeClient` mockado, incluindo o `unexpected_state`.
+- **`PaymentsControllerTests`** e **`BookingsControllerTests`:** o mapeamento dos erros.
+- **`BookingConcurrencyTests`**, num PostgreSQL de verdade (Testcontainers) com um `FakePaymentProvider` que guarda estado:
+  - venda pelo webhook e webhook repetido;
+  - 5 checkouts juntos geram 1 payment só;
+  - webhook e cancel da mesma booking ao mesmo tempo;
+  - cancel e expiração cancelando o PI;
+  - pagamento atrasado com o assento livre (vende) e com o assento tomado (estorna uma vez só).
+- **`PaymentSchemaTests`:** os índices de `payments` no PostgreSQL.
 
 ## Testar sem front
 
-- Reserve e faça o checkout (Postman, pasta 6). O `pi_...` é o começo do `clientSecret` (antes de `_secret_`).
-- **Cartão aprovado:** `stripe payment_intents confirm pi_... --payment-method pm_card_visa`.
-- **Cartão recusado:** `--payment-method pm_card_chargeDeclined`.
-- **Reenviar um evento** (testar a idempotência): `stripe events resend evt_...`.
-- **Pix:** o PI devolve um link de instruções do Stripe (`next_action.pix_display_qr_code.hosted_instructions_url`). Em teste, a página tem o botão **"Simulate scan"**, para autorizar ou expirar. CPF de teste: `000.000.000-00`.
-- Pix precisa estar ativo no Dashboard (Settings → Payment methods).
+- **Postman:**
+  - a pasta 6 cobre o caminho feliz;
+  - a pasta 7 cobre o caminho triste, um cenário por subpasta, cada um com a sua booking e o seu PI;
+  - rode as pastas 4 e 5 antes, para ter o evento.
+- O `pi_...` é o começo do `clientSecret`, antes de `_secret_`. As requests de checkout o salvam numa variável.
+- **Comandos da Stripe CLI:**
+  - **Cartão aprovado:** `stripe payment_intents confirm pi_... --payment-method pm_card_visa --return-url https://example.com`
+  - **Cartão recusado:** o mesmo comando com `--payment-method pm_card_chargeDeclined`
+  - **Estado do PI:** `stripe payment_intents retrieve pi_...`
+  - **Estorno:** `stripe refunds list --payment-intent pi_...`
+  - **Reenviar um evento** (testar a idempotência): `stripe events resend evt_...`
+- **Expiração:** ponha `"Bookings": { "HoldMinutes": 2 }` no `appsettings.json` e espere 2 min.
+- O `stripe listen` às vezes entrega o webhook com alguns segundos de atraso. Se a booking ainda estiver `pending` logo depois de pagar, espere e consulte de novo.
+- **Pix:**
+  - O PI devolve um link de instruções do Stripe (`next_action.pix_display_qr_code.hosted_instructions_url`).
+  - Em teste, a página tem o botão **"Simulate scan"**, para autorizar ou expirar. O CPF de teste é `000.000.000-00`.
+  - O Pix precisa estar ativo no Dashboard (Settings → Payment methods).
 
 ## Pendências
 
-- [ ] **Reembolso de evento cancelado** (evento `published` com vendas que é cancelado). Usa o `RefundAsync` do PR 3.
-- [ ] **Rota de ingresso do user** (`GET /api/tickets/me`, código do QR).
-- [ ] **Consumer de hold-expiry** no RabbitMQ cancelando os PIs das bookings vencidas.
+- [ ] **Reembolso de evento cancelado** (um evento `published` com vendas que é cancelado). Usa o `IPaymentProvider.RefundAsync`.
+- [ ] **Rota de ingresso do user** (`GET /api/tickets/me`, com o código do QR).
+- [ ] **Consumer de hold-expiry** no RabbitMQ, cancelando os PIs das bookings vencidas.

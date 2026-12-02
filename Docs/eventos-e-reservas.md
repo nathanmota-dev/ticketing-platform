@@ -8,7 +8,7 @@
 - **Não há entidade de artista.** O nome do artista vai no `name` e na `description` do evento. O foco do MVP é escalar a venda (cache, CDN, fila), não cobrir todo o catálogo do Ticketmaster.
 - O local é dividido em **setores**. Um setor pode ter **assentos marcados** ou ser **pista** (sem assento, só capacidade).
 - Ingresso **não tem CRUD unitário**. O organizer gera os ingressos do evento **em lotes** (1º lote, 2º lote...), a partir dos setores e assentos do local, com preço por lote. Em cada setor, só o lote atual está à venda.
-- A compra tem duas etapas: **reserve** (segura os ingressos por 10 min) e **checkout** (cria o pagamento no Stripe). Quem fecha a compra é o **webhook** do Stripe, quando o pagamento é aprovado.
+- A compra tem duas etapas: **reserve** (segura os ingressos por 10 min, `Bookings:HoldMinutes`) e **checkout** (cria o pagamento no Stripe). Quem fecha a compra é o **webhook** do Stripe, quando o pagamento é aprovado.
 - A reserva fica no banco (fonte da verdade). Na frente dele, o **lock no Redis** do README (`{ticketId: userId}`, TTL de 10 min) barra a disputa pelo mesmo assento antes de chegar ao PostgreSQL. Ver **Lock no Redis**.
 
 ## Tabelas e relacionamentos
@@ -337,7 +337,7 @@ sequenceDiagram
     API-->>B: 409 TicketsUnavailable (sem tocar no banco)
 ```
 
-- **Chave e valor:** `ticket-lock:{ticketId}` → `{userId}:{bookingId}`, com TTL igual ao hold (`Booking.HoldDuration`, 10 min). O bookingId é gerado antes do lock e vira o id da booking.
+- **Chave e valor:** `ticket-lock:{ticketId}` → `{userId}:{bookingId}`, com TTL igual ao hold (`Bookings:HoldMinutes`, padrão 10 min). O bookingId é gerado antes do lock e vira o id da booking.
 - **Tudo ou nada:** um script Lua checa todas as chaves da reserva e só grava se nenhuma existe. O Redis executa o script inteiro sem intercalar outro comando, então dois requests nunca travam o mesmo ticket.
 - **Só o dono solta:** outro script Lua apaga a chave só se o valor for o da booking. Uma booking cujo lock expirou não apaga o lock de quem pegou o ticket depois.
 - **Quando solta:** quando a reserva não chega ao commit (erro de validação, conflito no banco, exceção), no cancel, na expiração detectada pela API e no webhook do pagamento aprovado (o ticket vira `sold` e o banco já o recusa). Pagamento recusado mantém o lock: a booking continua `pending`. A expiração em lote do `GET /api/bookings/me` não mexe no Redis, porque a chave expira sozinha junto com o `reserved_until`.
@@ -427,8 +427,10 @@ O fluxo completo, com o diagrama, está em [`pagamentos.md`](pagamentos.md#fluxo
 1. `POST /api/bookings` reserva os tickets por 10 min (booking `pending`).
 2. `POST /api/bookings/{id}/checkout` cria o payment e o PaymentIntent no Stripe e devolve o `clientSecret`.
 3. O front paga direto no Stripe (cartão ou Pix). O cartão **nunca passa pela API**.
-4. O webhook `payment_intent.succeeded` vende os tickets e confirma a booking, numa transação.
+4. O webhook `payment_intent.succeeded` vende os tickets e confirma a booking, numa transação. Se a booking já perdeu os tickets (pagamento atrasado e assento tomado), o pagamento é estornado.
 5. O front consulta `GET /api/bookings/{id}` até ver `confirmed`.
+
+O cancel e a expiração de uma booking com pagamento pendente cancelam o PaymentIntent no Stripe antes de soltar os tickets (ver [`pagamentos.md`](pagamentos.md#cancel-e-expiração)).
 
 - O `userId` **nunca vai no body**. Ele vem da sessão (cookie). Assim um user não reserva nem paga em nome de outro.
 
@@ -472,7 +474,7 @@ O fluxo completo, com o diagrama, está em [`pagamentos.md`](pagamentos.md#fluxo
 5. **Pagamentos (Stripe)**, em 3 PRs (ver [`pagamentos.md`](pagamentos.md)):
    1. ~~Tabela `payments` e preço mínimo do ticket~~: feito.
    2. ~~Caminho feliz: checkout, webhook `succeeded` e idempotência~~: feito.
-   3. Caminho triste: recusa, cancel e expiração cancelando o PI, estorno do pagamento atrasado.
+   3. ~~Caminho triste: recusa, cancel e expiração cancelando o PI, estorno do pagamento atrasado~~: feito.
 
 ## Decisões
 

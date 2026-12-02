@@ -68,7 +68,7 @@ Assim, o pico vira dois problemas separados. A leitura cresce com mais cache, r�
 - **Banco:** o PostgreSQL primário recebe todas as escritas, com um PgBouncer na frente para que as instâncias da API não estourem o limite de conexões. A réplica de leitura atende as leituras públicas (página do evento, listagem e busca). O mapa de assentos de quem foi admitido na fila, as bookings e "minhas compras" leem do primário, porque a réplica pode estar alguns instantes atrasada.
 - **Busca:** fica no PostgreSQL (índice trigram para a busca parcial por nome), sem Elasticsearch. Os filtros são por nome, cidade, categoria e data, e o banco dá conta disso.
 
-Hoje já estão prontos: a API com auth, locais, eventos, lotes de ingressos, reservas, o ticket lock no Redis e o pagamento com Stripe (caminho feliz). Os próximos passos são o caminho triste do pagamento (recusa, cancel e estorno), RabbitMQ com SSE, Waiting Queue, cache/CDN e réplica de leitura.
+Hoje já estão prontos: a API com auth, locais, eventos, lotes de ingressos, reservas, o ticket lock no Redis e o pagamento com Stripe (checkout, webhook, recusa, cancel e estorno do pagamento atrasado). Os próximos passos são RabbitMQ com SSE, Waiting Queue, cache/CDN e réplica de leitura.
 
 ## Stack
 
