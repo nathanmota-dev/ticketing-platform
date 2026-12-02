@@ -32,6 +32,8 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
 
     public DbSet<BookingItem> BookingItems => Set<BookingItem>();
 
+    public DbSet<Payment> Payments => Set<Payment>();
+
     public DbSet<DataProtectionKey> DataProtectionKeys => Set<DataProtectionKey>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -277,6 +279,38 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             item.HasOne<Ticket>()
                 .WithMany()
                 .HasForeignKey(i => i.TicketId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<Payment>(payment =>
+        {
+            payment.HasKey(p => p.Id);
+            payment.Property(p => p.ProviderPaymentId).HasMaxLength(100);
+            payment.Property(p => p.Amount).HasPrecision(10, 2);
+            payment.Property(p => p.Currency).HasMaxLength(3).IsRequired();
+            payment.Property(p => p.Status).HasConversion<string>().HasMaxLength(20);
+            payment.Property(p => p.LastError).HasMaxLength(500);
+            payment.Property(p => p.Version).IsRowVersion();
+
+            // The webhook finds the payment by the provider's id.
+            payment.HasIndex(p => p.ProviderPaymentId).IsUnique();
+
+            // At most one live payment per booking: two checkouts at the same time can't both create one.
+            payment.HasIndex(p => p.BookingId, "ix_payments_booking_id_active")
+                .IsUnique()
+                .HasFilter("status IN ('Pending', 'Succeeded')")
+                .HasDatabaseName("ix_payments_booking_id_active");
+
+            // Every payment of a booking (history), for the foreign key.
+            payment.HasIndex(p => p.BookingId, "ix_payments_booking_id")
+                .HasDatabaseName("ix_payments_booking_id");
+
+            // Matches the filter on Booking.
+            payment.HasQueryFilter(p => !p.Booking.Event.IsDeleted && !p.Booking.Event.Venue.IsDeleted);
+
+            payment.HasOne(p => p.Booking)
+                .WithMany()
+                .HasForeignKey(p => p.BookingId)
                 .OnDelete(DeleteBehavior.Restrict);
         });
     }

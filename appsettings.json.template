@@ -13,6 +13,14 @@
   "Auth": {
     "SessionLifetime": "3.00:00:00"
   },
+  "Tickets": {
+    "MinPrice": 1.00
+  },
+  "Stripe": {
+    "PublishableKey": "pk_test_change-me",
+    "SecretKey": "sk_test_change-me",
+    "WebhookSecret": "whsec_change-me"
+  },
   "Logging": {
     "LogLevel": {
       "Default": "Information",

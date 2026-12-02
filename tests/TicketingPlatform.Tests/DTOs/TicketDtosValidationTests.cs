@@ -1,5 +1,8 @@
 using System.ComponentModel.DataAnnotations;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using ticketing_platform.DTOs;
+using ticketing_platform.Services;
 
 namespace TicketingPlatform.Tests.DTOs;
 
@@ -51,7 +54,7 @@ public class TicketDtosValidationTests
     // ---- TicketBatchRequest ----
 
     [Theory]
-    [InlineData("0")]
+    [InlineData("1")]
     [InlineData("199.9")]
     [InlineData("199.99")]
     [InlineData("1000000")]
@@ -61,6 +64,8 @@ public class TicketDtosValidationTests
     }
 
     [Theory]
+    [InlineData("0")]
+    [InlineData("0.99")]
     [InlineData("-0.01")]
     [InlineData("1000000.01")]
     [InlineData("10.005")]
@@ -68,6 +73,31 @@ public class TicketDtosValidationTests
     {
         var error = Assert.Single(Validate(Batch(decimal.Parse(price, System.Globalization.CultureInfo.InvariantCulture))));
         Assert.Contains(nameof(TicketBatchRequest.Price), error.MemberNames);
+    }
+
+    [Theory]
+    [InlineData("9.99", false)]
+    [InlineData("10", true)]
+    public void Batch_UsesTheConfiguredMinimumPrice(string price, bool valid)
+    {
+        var services = new ServiceCollection()
+            .AddSingleton(Options.Create(new TicketSettings { MinPrice = 10m }))
+            .BuildServiceProvider();
+        var request = Batch(decimal.Parse(price, System.Globalization.CultureInfo.InvariantCulture));
+
+        var results = new List<ValidationResult>();
+        Validator.TryValidateObject(
+            request, new ValidationContext(request, services, items: null), results, validateAllProperties: true);
+
+        if (valid)
+        {
+            Assert.Empty(results);
+        }
+        else
+        {
+            var error = Assert.Single(results);
+            Assert.Equal("Price must be at least 10.00.", error.ErrorMessage);
+        }
     }
 
     [Fact]
