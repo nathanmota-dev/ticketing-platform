@@ -1,6 +1,9 @@
 using System.ComponentModel.DataAnnotations;
+using System.Globalization;
 using System.Text.Json.Serialization;
+using Microsoft.Extensions.Options;
 using ticketing_platform.Models;
+using ticketing_platform.Services;
 
 namespace ticketing_platform.DTOs;
 
@@ -41,7 +44,10 @@ public sealed class TicketBatchRequest : IValidatableObject
     [Required]
     public Guid? SectionId { get; init; }
 
-    /// <summary>Price of each ticket, from 0 to 1,000,000 with up to 2 decimal places.</summary>
+    /// <summary>
+    /// Price of each ticket, from the configured minimum (<c>Tickets:MinPrice</c>, default 1.00) to 1,000,000, with up
+    /// to 2 decimal places.
+    /// </summary>
     /// <example>200.00</example>
     [Required, Range(typeof(decimal), "0", "1000000")]
     public decimal? Price { get; init; }
@@ -61,6 +67,17 @@ public sealed class TicketBatchRequest : IValidatableObject
         if (Price is { } price && decimal.Round(price, 2) != price)
         {
             yield return new ValidationResult("Price can have at most 2 decimal places.", [nameof(Price)]);
+        }
+
+        // MVC builds the context with the request's services, so the configured minimum reaches the DTO.
+        var minPrice = validationContext.GetService(typeof(IOptions<TicketSettings>)) is IOptions<TicketSettings> settings
+            ? settings.Value.MinPrice
+            : new TicketSettings().MinPrice;
+
+        if (Price is { } amount && amount >= 0 && amount < minPrice)
+        {
+            yield return new ValidationResult(
+                $"Price must be at least {minPrice.ToString("0.00", CultureInfo.InvariantCulture)}.", [nameof(Price)]);
         }
 
         if (Rows is null)

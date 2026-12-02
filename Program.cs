@@ -48,6 +48,12 @@ builder.Services.AddScoped<IEventRepository, EventRepository>();
 builder.Services.AddScoped<IEventService, EventService>();
 builder.Services.AddScoped<ITicketRepository, TicketRepository>();
 builder.Services.AddScoped<ITicketService, TicketService>();
+builder.Services.AddOptions<TicketSettings>()
+    .BindConfiguration(TicketSettings.SectionName)
+    .Validate(
+        settings => settings.MinPrice >= TicketSettings.ProviderMinimumCharge,
+        $"Tickets:MinPrice must be at least {TicketSettings.ProviderMinimumCharge} (Stripe's minimum charge in BRL).")
+    .ValidateOnStart();
 builder.Services.AddScoped<IBookingRepository, BookingRepository>();
 builder.Services.AddScoped<IBookingService, BookingService>();
 
