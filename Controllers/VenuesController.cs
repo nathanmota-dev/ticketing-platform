@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using ticketing_platform.Common;
+using ticketing_platform.Controllers.Filters;
 using ticketing_platform.DTOs;
 using ticketing_platform.Services;
 using ticketing_platform.Services.Security;
@@ -24,6 +25,7 @@ public sealed class VenuesController(IVenueService venueService) : ApiController
     /// <response code="400">Page or page size is out of range (<c>InvalidParameters</c>).</response>
     [HttpGet]
     [AllowAnonymous]
+    [EdgeCache(EdgeCacheAttribute.VenueSeconds)]
     [ProducesResponseType<PagedResponse<VenueSummaryResponse>>(StatusCodes.Status200OK)]
     [ProducesResponseType<ErrorResponse>(StatusCodes.Status400BadRequest)]
     public async Task<ActionResult<PagedResponse<VenueSummaryResponse>>> List(
@@ -42,6 +44,7 @@ public sealed class VenuesController(IVenueService venueService) : ApiController
     /// <response code="404">No venue with this id (<c>VenueNotFound</c>).</response>
     [HttpGet("{id:guid}")]
     [AllowAnonymous]
+    [EdgeCache(EdgeCacheAttribute.VenueSeconds)]
     [ProducesResponseType<VenueResponse>(StatusCodes.Status200OK)]
     [ProducesResponseType<ErrorResponse>(StatusCodes.Status404NotFound)]
     public async Task<ActionResult<VenueResponse>> GetById(Guid id, CancellationToken cancellationToken)
