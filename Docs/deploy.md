@@ -21,11 +21,11 @@ Custo do `demo`: só o dyno, ~US$ 7/mês, pagos com os créditos do Heroku. Os c
 
 ## Feature flags
 
-Booleanos no config (`Features:*`), lidos no `Program.cs` na subida da API para escolher o que registrar na DI. Não usamos biblioteca de feature flag, porque nada muda em tempo de execução. É o mesmo padrão do `IPaymentProvider`: a regra de negócio só vê a interface.
+Booleanos no config (`Features:*`, classe `FeatureSettings`), lidos no `Program.cs` na subida da API para escolher o que registrar na DI. Flag ausente é flag desligada, e o `appsettings.json.template` traz todas desligadas, como no `demo`. Não usamos biblioteca de feature flag, porque nada muda em tempo de execução. É o mesmo padrão do `IPaymentProvider`: a regra de negócio só vê a interface.
 
 | Flag | Ligada | Desligada |
 |---|---|---|
-| `Features:Cache` | Decorator de cache no Redis na frente das leituras públicas de eventos | O repository lê direto do banco |
+| `Features:Cache` | `CachedEventService`, um decorator do `IEventService`, guarda no Redis os detalhes e a listagem pública de eventos (ver [`eventos-e-reservas.md`](eventos-e-reservas.md#cache-de-eventos)). TTLs em `EventCache:*` | O `EventService` lê direto do banco |
 | `Features:RabbitMq` | O publisher de mudança de assento usa a exchange *fanout* do RabbitMQ (uma fila por instância), e o consumer de *hold-expiry* expira as bookings vencidas pela dead-letter exchange | O publisher fica em memória (`Channel<T>`), o que basta com uma instância só. A expiração do hold fica só lazy (a que já existe) |
 | `Features:WaitingQueue` | As rotas de compra exigem o passe de admissão da fila no Redis | As rotas de compra não passam pela fila |
 
@@ -58,7 +58,8 @@ Os dois ambientes saem do mesmo código, e só mudam os planos, o número de dyn
 
 ## Pendências
 
-- [ ] Flags `Features:Cache`, `Features:RabbitMq` e `Features:WaitingQueue`, junto com as features.
+- [x] Flag `Features:Cache`, com o cache de eventos.
+- [ ] Flags `Features:RabbitMq` e `Features:WaitingQueue`, junto com as features.
 - [ ] Terraform com os perfis `demo` e `scale`.
 - [ ] Deploy do `demo` no Heroku com Neon e Upstash.
 - [ ] Subir o `scale` por algumas horas, rodar o k6 e registrar os números no README.

@@ -10,6 +10,13 @@
     "Host": "localhost",
     "Port": 6379
   },
+  "Features": {
+    "Cache": false
+  },
+  "EventCache": {
+    "DetailsTtl": "00:05:00",
+    "ListTtl": "00:00:30"
+  },
   "Auth": {
     "SessionLifetime": "3.00:00:00"
   },

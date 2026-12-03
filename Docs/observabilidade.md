@@ -145,7 +145,7 @@ Configuração em `Common/Telemetry/TelemetryExtensions.cs`, chamada no `Program
 
 - **ASP.NET Core:** um span por requisição, com rota, método e status. O `/api/health` fica de fora, para não encher o Tempo com o healthcheck.
 - **Npgsql:** um span por query, com o texto do SQL.
-- **Redis (StackExchange.Redis):** um span por comando, como os scripts do lock de ticket (`EVALSHA`) no `POST /api/bookings`.
+- **Redis (StackExchange.Redis):** um span por comando, como os scripts do lock de ticket (`EVALSHA`) no `POST /api/bookings` e os `GET`/`SET` do cache de eventos.
 - **HttpClient:** chamadas HTTP de saída (hoje nenhuma; servirá para o Stripe e outros serviços).
 
 ### Métricas
@@ -170,6 +170,9 @@ Configuração em `Common/Telemetry/TelemetryExtensions.cs`, chamada no `Program
 | `ticketing_bookings_expired_total` | Reserva cujo prazo (`Bookings:HoldMinutes`, padrão 10 min) acabou. A expiração é preguiçosa (acontece quando alguém lê a reserva), então o contador sobe nessa hora. |
 | `ticketing_ticket_lock_conflicts_total` | Reserva barrada pelo lock no Redis, antes do banco. Também conta em `reserve_conflicts`; a razão entre os dois mostra quanto da disputa o Redis segura. |
 | `ticketing_ticket_lock_unavailable_total` | Chamada ao lock que não alcançou o Redis. A reserva seguiu só com o banco (fail-open). Acima de zero, o Redis está fora do ar. |
+| `ticketing_event_cache_hits_total` | Leitura pública de evento respondida pelo cache no Redis (só com `Features:Cache` ligada). A tag `kind` é `details` ou `list`. |
+| `ticketing_event_cache_misses_total` | Leitura que não estava no cache e foi ao banco. `hits / (hits + misses)` é a taxa de acerto, por `kind`. |
+| `ticketing_event_cache_unavailable_total` | Chamada ao cache que não alcançou o Redis (`kind`: `details`, `list` ou `invalidate`). A leitura foi ao banco (fail-open). |
 
 As métricas **não levam ids** (de usuário, reserva ou evento) como tag. Cada valor diferente vira uma série nova no Prometheus, e isso explode o armazenamento. Para investigar uma reserva específica, use os logs e os traces.
 

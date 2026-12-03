@@ -348,6 +348,18 @@ sequenceDiagram
 - **Redis Cluster:** os scripts usam várias chaves de uma vez, o que exige um nó só (o caso do docker-compose). Num cluster, as chaves de uma reserva precisariam de um hash tag para cair no mesmo slot.
 - **Stripe:** o TTL expirar não dispara nada; quem libera o ticket é o `reserved_until`. O pagamento que chegar depois dos 10 min vende se o ticket ainda estiver com a booking, senão é estornado (ver [`pagamentos.md`](pagamentos.md#pagamento-atrasado-vende-se-o-ticket-ainda-está-com-a-booking)).
 
+### Cache de eventos
+
+Na abertura de vendas, milhares de pessoas abrem a mesma página do evento e a mesma listagem no mesmo minuto. É o mesmo dado para todo mundo, então ele fica em cache no Redis e as leituras repetidas não chegam ao PostgreSQL, que fica livre para as reservas. O cache só existe com a flag `Features:Cache` ligada (ver [`deploy.md`](deploy.md#feature-flags)). Desligada, a API lê direto do banco, como antes.
+
+- **Decorator no service:** `CachedEventService` (`Services/Caching/`) implementa `IEventService` e envolve o `EventService`. O controller e o `EventService` não mudam. Fica no service, e não no repository, porque o cache guarda o DTO pronto, e o `GetByIdAsync` do repository também serve às escritas.
+- **Detalhes:** `event:{id}` → o `EventResponse` em JSON, com TTL de 5 min (`EventCache:DetailsTtl`). Só evento `published` ou `cancelled`, que é público. Draft nunca vai para o cache (só o dono e os admins o veem), e id inexistente também não, senão qualquer um encheria o Redis com ids aleatórios.
+- **Listagem:** `events:list:v{versão}:{hash}` → a página em JSON, com TTL de 30 s (`EventCache:ListTtl`). O hash é um SHA-256 dos filtros (busca, cidade e categoria sem espaços nas pontas e em minúsculas, como o banco compara; `from`, `to`, página e tamanho). Sem `from`, a listagem começa "agora", e a página guarda o agora de quando foi lida. Por isso o TTL é curto: um evento que começou sai da lista em até 30 s.
+- **Invalidação:** depois de um update, publish, cancel ou delete que deu certo (já commitado), a API apaga `event:{id}` e faz `INCR events:list:version`. As páginas da versão antiga não são lidas de novo e somem pelo TTL. Assim não é preciso procurar chaves por padrão (`SCAN`), nem script: o cache usa só GET, SET com TTL, DEL e INCR.
+- **Não passam pelo cache:** `GET /api/events/mine` (privado, com drafts), a criação (evento novo é draft), os ingressos, o mapa de assentos e as reservas. Reserva e pagamento nunca leem do cache: o PostgreSQL continua a fonte da verdade.
+- **Fail-open:** com o Redis fora do ar, a leitura vai ao banco e a escrita segue sem invalidar. A API loga um warning e conta `ticketing.event_cache.unavailable`. Usa a mesma conexão do ticket lock (FailFast, timeouts de 500 ms).
+- **Limites aceitos:** editar um local (nome, cidade) não apaga o cache dos eventos dele, e o dado velho fica até o TTL (5 min). O mesmo vale para a corrida clássica de cache: uma leitura em miss que busca o valor antigo no banco e o grava depois do DEL de uma escrita. O TTL limita os dois casos.
+
 ### `bookings` e `booking_items`
 
 - **`bookings`**: uma compra (ou tentativa de compra) de um user, sempre de **um evento só**.
@@ -490,6 +502,7 @@ O cancel e a expiração de uma booking com pagamento pendente cancelam o Paymen
 - **`booking_items` guarda o histórico.** O `tickets.booking_id` diz só quem segura o ticket agora; as bookings expiradas e canceladas continuam com os itens.
 - **Pista é reservada por quantidade**, não por ticket id, e a API pega do lote atual.
 - **Até 10 ingressos por booking.** O limite por user por evento fica para depois.
+- **Cache por TTL + versão, sem script.** A listagem é invalidada por um contador de versão que faz parte da chave, e não apagando as páginas. Os dados velhos que escapam da invalidação (edição de local) ficam limitados pelo TTL.
 - **Ingresso tem preço mínimo** (`Tickets:MinPrice` no appsettings, padrão R$ 1,00). O Stripe não cobra menos de R$ 0,50, então ingresso grátis não existe e toda booking passa do mínimo. A API não sobe com um mínimo abaixo de R$ 0,50.
 
 ## Pendências
