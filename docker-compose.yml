@@ -72,6 +72,79 @@ services:
       timeout: 5s
       retries: 30
 
+  # ---- Local edge (profile "edge"): nginx in front of N API instances. See Docs/borda.md. ----
+  # docker compose --profile edge up -d --build  (after `dotnet ef database update`), then infra/local/smoke-test.sh.
+  # Without the profile, none of these start.
+
+  # The API, N replicas (change with --scale api=N). No container_name and no host port: only nginx reaches them.
+  api:
+    profiles: ["edge"]
+    build: .
+    restart: unless-stopped
+    deploy:
+      replicas: 3
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      # Trust X-Forwarded-For/Proto from nginx: the session keeps the client's IP, not nginx's.
+      ASPNETCORE_FORWARDEDHEADERS_ENABLED: "true"
+      Database__Host: postgres
+      Database__Name: ticketing_platform
+      Database__Username: ticketing
+      Database__Password: ticketing
+      Redis__Host: redis
+      RabbitMq__Host: rabbitmq
+      RabbitMq__Username: ticketing
+      RabbitMq__Password: ticketing
+      # With N instances the seat changes must cross instances (RabbitMQ fanout), and the event cache is shared.
+      Features__RabbitMq: "true"
+      Features__Cache: "true"
+      # Placeholders that pass the startup validation; checkout isn't tested through the edge. Set real test keys
+      # in the environment (or .env) to try it.
+      Stripe__PublishableKey: ${STRIPE_PUBLISHABLE_KEY:-pk_test_local}
+      Stripe__SecretKey: ${STRIPE_SECRET_KEY:-sk_test_local}
+      Stripe__WebhookSecret: ${STRIPE_WEBHOOK_SECRET:-whsec_local}
+      OTEL_SERVICE_NAME: ticketing-api
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-lgtm:4317
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  # Makes the self-signed certificate nginx serves, once (kept in the volume).
+  edge-cert:
+    profiles: ["edge"]
+    image: alpine/openssl:3.5.4
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        test -f /certs/edge.crt ||
+        openssl req -x509 -newkey rsa:2048 -nodes -days 825 -subj /CN=localhost
+        -addext subjectAltName=DNS:localhost,IP:127.0.0.1
+        -keyout /certs/edge.key -out /certs/edge.crt
+    volumes:
+      - edge-certs:/certs
+
+  # The edge: TLS, cache, rate limit by IP (Cloudflare's part) and load balancing (Heroku router's part).
+  nginx:
+    profiles: ["edge"]
+    build: ./infra/local/nginx
+    container_name: ticketing-nginx
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:80"     # redirects to https
+      - "127.0.0.1:8443:443"    # the API through the edge: https://localhost:8443/api/...
+    volumes:
+      - edge-certs:/etc/nginx/certs:ro
+    depends_on:
+      edge-cert:
+        condition: service_completed_successfully
+      api:
+        condition: service_started
+
 volumes:
   postgres-data:
   otel-lgtm-data:
+  edge-certs:
