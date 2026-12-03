@@ -59,13 +59,13 @@ Pré-requisitos: .NET 10 SDK e Docker.
 
 ```bash
 cp appsettings.json.template appsettings.json   # config local, já aponta para o Docker Compose
-docker compose up -d                            # PostgreSQL, Redis e Grafana (LGTM)
+docker compose up -d                            # PostgreSQL, Redis, RabbitMQ e Grafana (LGTM)
 dotnet tool restore                             # dotnet-ef
 dotnet ef database update                       # aplica as migrations
 dotnet watch -- run                             # API + Swagger em http://localhost:5158/swagger
 ```
 
-Pronto: a API sobe com o Swagger aberto, e o Grafana fica em http://localhost:3001.
+Pronto: a API sobe com o Swagger aberto, e o Grafana fica em http://localhost:3001. A UI do RabbitMQ fica em http://localhost:15672 (`ticketing` / `ticketing`); a API só usa o RabbitMQ com a flag `Features:RabbitMq` ligada.
 
 Para testar o pagamento, troque as chaves `Stripe:*` do `appsettings.json` pelas chaves de teste da sua conta e encaminhe os webhooks com o Stripe CLI (ele imprime o `whsec_` para o `Stripe:WebhookSecret`):
 
@@ -87,13 +87,14 @@ stripe listen --events payment_intent.succeeded,payment_intent.payment_failed,pa
 - **Pagamento com Stripe:** checkout com PaymentIntent (cartão e Pix), webhook assinado que confirma a booking, recusa, cancelamento e estorno do pagamento que chega atrasado.
 - **Cache de eventos no Redis:** detalhes e listagem pública, ligado pela flag `Features:Cache`.
 - **Rate limit por user** na reserva, contado no Redis.
+- **Assentos em tempo real:** quem está com o mapa aberto vê os assentos sendo pegos e soltos por SSE. Entre instâncias, a mudança passa por uma exchange *fanout* do RabbitMQ (uma fila por instância), ligada pela flag `Features:RabbitMq`; sem ela, vai em memória (ver [`Docs/assentos-em-tempo-real.md`](Docs/assentos-em-tempo-real.md)).
 - **Row-level security** no PostgreSQL: cada user só vê as próprias bookings e pagamentos.
 - **Observabilidade:** traces, métricas e logs com OpenTelemetry, no Grafana (Tempo, Loki e Prometheus).
 - **CI:** build, `dotnet format` e testes no GitHub Actions, e o mesmo no hook de pre-commit.
 
 ### Próximas
 
-- RabbitMQ com SSE para os assentos em tempo real e a expiração do hold.
+- Expiração do hold pelo RabbitMQ (TTL + dead-letter), avisando os assentos liberados.
 - Virtual waiting queue na abertura de vendas.
 - Infra de borda: load balancer e CDN.
 - Réplica de leitura do PostgreSQL (talvez).
