@@ -16,6 +16,7 @@ using ticketing_platform.Services;
 using ticketing_platform.Services.Caching;
 using ticketing_platform.Services.Locking;
 using ticketing_platform.Services.Payments;
+using ticketing_platform.Services.RateLimiting;
 using ticketing_platform.Services.Security;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -65,7 +66,15 @@ builder.Services.AddScoped<IBookingRepository, BookingRepository>();
 builder.Services.AddScoped<IBookingService, BookingService>();
 
 // Ticket lock in Redis, in front of the database; fails open to PostgreSQL. See Docs/eventos-e-reservas.md.
-builder.Services.AddTicketLock(builder.Configuration);
+builder.Services.AddRedis(builder.Configuration);
+builder.Services.AddTicketLock();
+
+// Per-user rate limit on sensitive routes (the limit per IP is the load balancer's). Fails open. See Docs/rate-limit-e-rls.md.
+builder.Services.AddOptions<RateLimitSettings>()
+    .BindConfiguration(RateLimitSettings.SectionName)
+    .Validate(settings => settings.IsValid(), "Every RateLimiting policy needs a positive PermitLimit and WindowSeconds.")
+    .ValidateOnStart();
+builder.Services.AddSingleton<IUserRateLimiter, RedisUserRateLimiter>();
 builder.Services.AddScoped<BookingHolds>();
 
 // Events, with the public reads cached in Redis when Features:Cache is on. See Docs/deploy.md.

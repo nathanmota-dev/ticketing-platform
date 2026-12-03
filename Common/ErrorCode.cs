@@ -18,6 +18,9 @@ public enum ErrorCode
     /// <summary>The logged-in user isn't allowed to call the route.</summary>
     Forbidden = 1003,
 
+    /// <summary>The logged-in user called a rate-limited route too often; try again after <c>Retry-After</c>.</summary>
+    TooManyRequests = 1004,
+
     /// <summary>No user exists with the given id.</summary>
     UserNotFound = 2000,
 

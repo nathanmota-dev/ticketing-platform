@@ -27,6 +27,8 @@ public sealed class TicketingMetrics
     private readonly Counter<long> _eventCacheHits;
     private readonly Counter<long> _eventCacheMisses;
     private readonly Counter<long> _eventCacheUnavailable;
+    private readonly Counter<long> _rateLimitRejected;
+    private readonly Counter<long> _rateLimitUnavailable;
 
     public TicketingMetrics(IMeterFactory meterFactory)
     {
@@ -71,6 +73,11 @@ public sealed class TicketingMetrics
         _eventCacheUnavailable = meter.CreateCounter<long>(
             "ticketing.event_cache.unavailable", "{call}",
             "Event cache calls that couldn't reach Redis (reads fall back to the database).");
+        _rateLimitRejected = meter.CreateCounter<long>(
+            "ticketing.rate_limit.rejected", "{request}", "Requests refused by the per-user rate limit, by policy.");
+        _rateLimitUnavailable = meter.CreateCounter<long>(
+            "ticketing.rate_limit.unavailable", "{request}",
+            "Rate limit checks that couldn't reach Redis (the request went on).");
     }
 
     public void BookingReserved(int ticketCount)
@@ -111,4 +118,8 @@ public sealed class TicketingMetrics
     public void EventCacheUnavailable(string kind) => _eventCacheUnavailable.Add(1, KindTag(kind));
 
     private static KeyValuePair<string, object?> KindTag(string kind) => new("kind", kind);
+
+    public void RateLimitRejected(string policy) => _rateLimitRejected.Add(1, new KeyValuePair<string, object?>("policy", policy));
+
+    public void RateLimitUnavailable() => _rateLimitUnavailable.Add(1);
 }
