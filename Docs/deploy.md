@@ -15,6 +15,7 @@
 | PostgreSQL | Neon (free tier) | Heroku Postgres Standard com follower (réplica de leitura) |
 | Redis | Upstash (free tier) | Heroku Key-Value Store |
 | RabbitMQ | nenhum | CloudAMQP |
+| Borda (CDN, TLS, rate limit por IP) | nenhuma: direto no router do Heroku | Cloudflare free na frente do Heroku ([`borda.md`](borda.md)) |
 | Flags | todas desligadas | todas ligadas |
 
 Custo do `demo`: só o dyno, ~US$ 7/mês, pagos com os créditos do Heroku. Os créditos também cobrem outros projetos de portfólio com o mesmo setup.
@@ -40,6 +41,10 @@ A fila só protege o PostgreSQL quando o número de compradores simultâneos pas
 
 Com as três flags desligadas, o Redis no `demo` atende só o ticket lock e o rate limit por user, os dois fail-open.
 
+### A borda não tem flag
+
+O cache do CDN depende do `Cache-Control: public, max-age=0, s-maxage=N` que a API manda nas leituras públicas (filtro `[EdgeCache]`). Sem CDN na frente, como no `demo`, ninguém usa esse header: o router do Heroku não cacheia, e o navegador vê `max-age=0`. Por isso ele vai sempre, sem flag (ver [`borda.md`](borda.md#cache)).
+
 ### SSE no Heroku
 
 O router do Heroku corta uma resposta que não manda bytes por 55 s. O stream de assentos manda um `heartbeat` a cada 15 s sem mudança, então a conexão fica aberta. Cada client SSE segura uma conexão do dyno enquanto o mapa está aberto.
@@ -58,6 +63,8 @@ Os dois ambientes saem do mesmo código, e só mudam os planos, o número de dyn
 
 - **Os créditos do Heroku têm data de validade:** confira antes de contar com eles por mais de um ano.
 - **O health check não consulta o banco.** Um monitor de uptime pingando um endpoint que consulta o banco mantém o Neon sempre acordado e consome as horas do free tier.
+- **IP do cliente:** configure `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true` no app. O router do Heroku acrescenta o IP do cliente no `X-Forwarded-For`, e sem essa variável a sessão grava o IP do router.
+- **Imagem:** o `Dockerfile` da raiz já escuta na `$PORT` do Heroku, se o deploy for por container.
 - **Dyno Basic, não Eco.** O Eco dorme depois de 30 min sem tráfego.
 - **RLS e a connection string *pooled* do Neon.** A *pooled* passa por um PgBouncer em *transaction pooling*. A API aplica o role `ticketing_app` e o user do request como configurações de sessão (ver [`rate-limit-e-rls.md`](rate-limit-e-rls.md#custos-e-limites)), e com esse PgBouncer a query seguinte pode cair em outra conexão do servidor, sem o role ou com o user de outro request. Até o interceptor aplicar o contexto por transação (`set_config(..., true)`), a API usa a connection string direta. Com 1 dyno, o pool do próprio Npgsql basta.
 - **O role `ticketing_app`.** A migration `EnableRowLevelSecurity` cria esse role (`NOLOGIN`) e o concede ao user das migrations. No Neon, o user padrão tem `CREATEROLE` (é membro de `neon_superuser`), então a migration roda sem passo manual. Sem a migration aplicada, a API não abre conexão, porque o role não existe.
@@ -69,6 +76,7 @@ Os dois ambientes saem do mesmo código, e só mudam os planos, o número de dyn
 - [ ] Consumer de *hold-expiry* atrás da mesma `Features:RabbitMq`.
 - [ ] Flag `Features:WaitingQueue`, junto com a feature.
 - [ ] Aplicar o contexto do RLS por transação, para a API poder usar a connection string *pooled* do Neon e o PgBouncer do `scale`.
-- [ ] Terraform com os perfis `demo` e `scale`.
+- [x] Terraform da borda (Cloudflare), validado com `terraform test` e simulado localmente com nginx (ver [`borda.md`](borda.md)).
+- [ ] Terraform com os perfis `demo` e `scale` (app, dynos e serviços de dados).
 - [ ] Deploy do `demo` no Heroku com Neon e Upstash.
 - [ ] Subir o `scale` por algumas horas, rodar o k6 e registrar os números no README.
