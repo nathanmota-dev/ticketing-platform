@@ -11,6 +11,7 @@ using ticketing_platform.Repositories;
 using ticketing_platform.Services;
 using ticketing_platform.Services.Locking;
 using ticketing_platform.Services.Payments;
+using ticketing_platform.Services.SeatChanges;
 using ticketing_platform.Services.Security;
 using TicketingPlatform.Tests.Common;
 
@@ -35,6 +36,7 @@ public class BookingServiceTests : IDisposable
     private readonly Mock<IPaymentRepository> _payments = new();
     private readonly Mock<IPaymentProvider> _provider = new();
     private readonly Mock<IDbContextTransaction> _transaction = new();
+    private readonly Mock<ISeatChangePublisher> _seatChanges = new();
     private readonly TestMeterFactory _meterFactory = new();
     private readonly BookingService _service;
 
@@ -68,6 +70,9 @@ public class BookingServiceTests : IDisposable
         _venues.Setup(v => v.GetByIdAsync(_venue.Id, It.IsAny<CancellationToken>())).ReturnsAsync(_venue);
         _bookings.Setup(b => b.BeginTransactionAsync(It.IsAny<CancellationToken>())).ReturnsAsync(_transaction.Object);
         _bookings
+            .Setup(b => b.ReleaseTicketsAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
+        _bookings
             .Setup(b => b.GetItemDetailsAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync([]);
         _bookings
@@ -88,11 +93,11 @@ public class BookingServiceTests : IDisposable
 
         var metrics = new TicketingMetrics(_meterFactory);
         var holds = new BookingHolds(
-            _bookings.Object, _payments.Object, _provider.Object, _ticketLock.Object, metrics,
-            NullLogger<BookingHolds>.Instance);
+            _bookings.Object, _payments.Object, _provider.Object, _ticketLock.Object, _seatChanges.Object,
+            metrics, NullLogger<BookingHolds>.Instance);
         _service = new BookingService(
             _bookings.Object, _events.Object, _venues.Object, _tickets.Object, _ticketLock.Object, holds,
-            Options.Create(new BookingSettings()), time.Object, metrics, NullLogger<BookingService>.Instance);
+            _seatChanges.Object, Options.Create(new BookingSettings()), time.Object, metrics, NullLogger<BookingService>.Instance);
     }
 
     public void Dispose() => _meterFactory.Dispose();
@@ -488,6 +493,124 @@ public class BookingServiceTests : IDisposable
         Assert.Equal(ErrorCode.TicketsUnavailable, result.Error);
         _bookings.Verify(b => b.BeginTransactionAsync(It.IsAny<CancellationToken>()), Times.Once);
         VerifyLockReleased(Times.Never());
+    }
+
+    // ---- Seat changes ----
+
+    [Fact]
+    public async Task Reserve_AnnouncesTheSeatsAsTaken_AfterTheCommit()
+    {
+        var ev = GivenEvent();
+        var seats = new[] { GivenSeatTicket(ev), GivenSeatTicket(ev) };
+        GivenCandidates(seats);
+        GivenSeatsHeld(2);
+        GivenGeneralAdmissionHeld(2);
+        var committed = false;
+        _transaction.Setup(t => t.CommitAsync(It.IsAny<CancellationToken>())).Callback(() => committed = true);
+        SeatChange? published = null;
+        _seatChanges
+            .Setup(p => p.Publish(It.IsAny<SeatChange>()))
+            .Callback((SeatChange change) =>
+            {
+                Assert.True(committed);
+                published = change;
+            });
+
+        var result = await _service.ReserveAsync(Buyer, Request(ev, seats.Select(s => s.TicketId), Pista(2)));
+
+        Assert.True(result.IsSuccess);
+        _seatChanges.Verify(p => p.Publish(It.IsAny<SeatChange>()), Times.Once);
+        Assert.Equal(ev.Id, published!.EventId);
+        Assert.Equal(Now.UtcDateTime, published.OccurredAt);
+        // General admission isn't in the seat map, so only the seats go out.
+        Assert.Equal(
+            seats.Select(s => new SeatChangeItem(_cadeira.Id, s.SeatId!.Value, s.TicketId, SeatAvailability.Taken)),
+            published.Seats);
+    }
+
+    [Fact]
+    public async Task Reserve_AnnouncesNothing_ForGeneralAdmissionOnly()
+    {
+        var ev = GivenEvent();
+        GivenGeneralAdmissionHeld(2);
+
+        var result = await _service.ReserveAsync(Buyer, Request(ev, null, Pista(2)));
+
+        Assert.True(result.IsSuccess);
+        _seatChanges.Verify(p => p.Publish(It.IsAny<SeatChange>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Reserve_AnnouncesNothing_WhenASeatIsTaken()
+    {
+        var ev = GivenEvent();
+        var seats = new[] { GivenSeatTicket(ev), GivenSeatTicket(ev) };
+        GivenCandidates(seats);
+        GivenSeatsHeld(1);
+
+        var result = await _service.ReserveAsync(Buyer, Request(ev, seats.Select(s => s.TicketId)));
+
+        Assert.Equal(ErrorCode.TicketsUnavailable, result.Error);
+        _seatChanges.Verify(p => p.Publish(It.IsAny<SeatChange>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Reserve_AnnouncesNothing_ForInvalidTickets()
+    {
+        var ev = GivenEvent();
+        var seat = GivenSeatTicket(ev, batchId: _batch2);
+        GivenCandidates(seat);
+
+        var result = await _service.ReserveAsync(Buyer, Request(ev, [seat.TicketId]));
+
+        Assert.Equal(ErrorCode.InvalidTickets, result.Error);
+        _seatChanges.Verify(p => p.Publish(It.IsAny<SeatChange>()), Times.Never);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CancelOrExpire_AnnouncesTheReleasedSeatsAsAvailable(bool expire)
+    {
+        var booking = GivenBooking(Buyer, expiresAt: expire ? Now.UtcDateTime.AddMinutes(-1) : null);
+        var seat = new ReleasedTicket(Guid.NewGuid(), _cadeira.Id, Guid.NewGuid());
+        var pista = new ReleasedTicket(Guid.NewGuid(), _pista.Id, null);
+        _bookings.Setup(b => b.ReleaseTicketsAsync(booking.Id, It.IsAny<CancellationToken>())).ReturnsAsync([seat, pista]);
+        SeatChange? published = null;
+        _seatChanges.Setup(p => p.Publish(It.IsAny<SeatChange>())).Callback((SeatChange change) => published = change);
+
+        var result = expire
+            ? await _service.GetByIdAsync(booking.Id, Buyer)
+            : await _service.CancelAsync(booking.Id, Buyer);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(booking.EventId, published!.EventId);
+        Assert.Equal(
+            [new SeatChangeItem(_cadeira.Id, seat.SeatId!.Value, seat.TicketId, SeatAvailability.Available)],
+            published.Seats);
+    }
+
+    [Fact]
+    public async Task Cancel_AnnouncesNothing_WhenNoSeatWasReleased()
+    {
+        var booking = GivenBooking(Buyer);
+
+        var result = await _service.CancelAsync(booking.Id, Buyer);
+
+        Assert.True(result.IsSuccess);
+        _seatChanges.Verify(p => p.Publish(It.IsAny<SeatChange>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Cancel_AnnouncesNothing_WhenThePaymentIsInProgress()
+    {
+        var booking = GivenBooking(Buyer);
+        GivenPendingPayment(booking, ChargeStatus.Succeeded);
+
+        var result = await _service.CancelAsync(booking.Id, Buyer);
+
+        Assert.Equal(ErrorCode.PaymentInProgress, result.Error);
+        _seatChanges.Verify(p => p.Publish(It.IsAny<SeatChange>()), Times.Never);
     }
 
     // ---- Cancel ----

@@ -13,6 +13,7 @@ using ticketing_platform.Repositories;
 using ticketing_platform.Services;
 using ticketing_platform.Services.Locking;
 using ticketing_platform.Services.Payments;
+using ticketing_platform.Services.SeatChanges;
 using ticketing_platform.Services.Security;
 using TicketingPlatform.Tests.Common;
 
@@ -32,6 +33,7 @@ public class BookingConcurrencyTests(PostgresFixture db, RedisFixture redis)
 
     // Not asserted here (BookingServiceTests covers the counters); the service just needs one.
     private static readonly TicketingMetrics Metrics = new(new TestMeterFactory());
+    private readonly RecordingSeatChangePublisher _seatChanges = new();
 
     private DateTime _now = StartNow;
     private readonly FakePaymentProvider _provider = new();
@@ -109,7 +111,7 @@ public class BookingConcurrencyTests(PostgresFixture db, RedisFixture redis)
 
     private BookingHolds Holds(AppDbContext context, ITicketLockService? ticketLock = null) =>
         new(new BookingRepository(context), new PaymentRepository(context), _provider,
-            ticketLock ?? new DatabaseOnlyLock(), Metrics, NullLogger<BookingHolds>.Instance);
+            ticketLock ?? new DatabaseOnlyLock(), _seatChanges, Metrics, NullLogger<BookingHolds>.Instance);
 
     private BookingService CreateService(AppDbContext context, ITicketLockService? ticketLock = null) =>
         new(
@@ -119,6 +121,7 @@ public class BookingConcurrencyTests(PostgresFixture db, RedisFixture redis)
             new TicketRepository(context),
             ticketLock ?? new DatabaseOnlyLock(),
             Holds(context, ticketLock),
+            _seatChanges,
             Options.Create(new BookingSettings()),
             Clock(),
             Metrics,
@@ -293,6 +296,44 @@ public class BookingConcurrencyTests(PostgresFixture db, RedisFixture redis)
 
         // The cancelled booking keeps its items as history.
         Assert.Equal(3, await context.BookingItems.CountAsync(i => i.BookingId == reserved.Data.Id));
+    }
+
+    [DockerFact]
+    public async Task ReserveAndCancel_AnnounceOnlyTheSeat_TakenThenAvailable()
+    {
+        var scenario = await SeedAsync(buyers: 1);
+        var buyer = scenario.Buyers[0];
+
+        await using var reserveContext = db.CreateContext();
+        var reserved = await CreateService(reserveContext).ReserveAsync(buyer, new CreateBookingRequest
+        {
+            EventId = scenario.EventId,
+            TicketIds = [scenario.SeatTicketId],
+            GeneralAdmission = [new GeneralAdmissionItem { SectionId = scenario.PistaId, Quantity = 2 }]
+        });
+        Assert.True(reserved.IsSuccess);
+
+        await using var cancelContext = db.CreateContext();
+        Assert.True((await CreateService(cancelContext).CancelAsync(reserved.Data!.Id, buyer)).IsSuccess);
+
+        await using var context = db.CreateContext();
+        var seatId = (await context.Tickets.SingleAsync(t => t.Id == scenario.SeatTicketId)).SeatId;
+
+        // The release's UPDATE ... RETURNING gave back all 3 tickets; only the seat is in the seat map.
+        Assert.Collection(
+            _seatChanges.Published,
+            taken => AssertSeat(taken, SeatAvailability.Taken),
+            freed => AssertSeat(freed, SeatAvailability.Available));
+
+        void AssertSeat(SeatChange change, SeatAvailability status)
+        {
+            Assert.Equal(scenario.EventId, change.EventId);
+            var seat = Assert.Single(change.Seats);
+            Assert.Equal(scenario.SeatTicketId, seat.TicketId);
+            Assert.Equal(seatId, seat.SeatId);
+            Assert.NotEqual(scenario.PistaId, seat.SectionId);
+            Assert.Equal(status, seat.Status);
+        }
     }
 
     [DockerFact]

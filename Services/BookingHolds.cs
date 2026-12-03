@@ -1,8 +1,10 @@
 using ticketing_platform.Common.Telemetry;
+using ticketing_platform.DTOs;
 using ticketing_platform.Models;
 using ticketing_platform.Repositories;
 using ticketing_platform.Services.Locking;
 using ticketing_platform.Services.Payments;
+using ticketing_platform.Services.SeatChanges;
 using ticketing_platform.Services.Security;
 
 namespace ticketing_platform.Services;
@@ -22,7 +24,7 @@ public enum PaymentCancelOutcome
 
 /// <summary>
 /// What the booking and payment services share about a booking's hold: who can see it, the lazy expiration, putting
-/// its tickets back on sale, and cancelling its pending payment at the provider. One place, so the checkout and the
+/// its tickets back on sale (and announcing the freed seats), and cancelling its pending payment at the provider. One place, so the checkout and the
 /// webhook follow the same rules as the cancel. It talks to the provider itself, because <c>PaymentService</c> already
 /// depends on it.
 /// </summary>
@@ -31,6 +33,7 @@ public sealed class BookingHolds(
     IPaymentRepository paymentRepository,
     IPaymentProvider provider,
     ITicketLockService ticketLock,
+    ISeatChangePublisher seatChanges,
     TicketingMetrics metrics,
     ILogger<BookingHolds> logger)
 {
@@ -62,7 +65,7 @@ public sealed class BookingHolds(
             return false;
         }
 
-        await ReleaseAsync(booking, BookingStatus.Expired, cancellationToken);
+        await ReleaseAsync(booking, BookingStatus.Expired, now, cancellationToken);
         metrics.BookingExpired();
         logger.LogInformation("Booking {BookingId} expired", booking.Id);
         return true;
@@ -116,17 +119,27 @@ public sealed class BookingHolds(
         return PaymentCancelOutcome.Cancelled;
     }
 
-    /// <summary>Puts the tickets the booking still holds back on sale and moves it to <paramref name="status"/>.</summary>
-    public async Task ReleaseAsync(Booking booking, BookingStatus status, CancellationToken cancellationToken)
+    /// <summary>
+    /// Puts the tickets the booking still holds back on sale and moves it to <paramref name="status"/>. After the
+    /// commit, announces the freed seats to the clients watching the event.
+    /// </summary>
+    public async Task ReleaseAsync(Booking booking, BookingStatus status, DateTime now, CancellationToken cancellationToken)
     {
         await using var transaction = await bookingRepository.BeginTransactionAsync(cancellationToken);
 
-        await bookingRepository.ReleaseTicketsAsync(booking.Id, cancellationToken);
+        var released = await bookingRepository.ReleaseTicketsAsync(booking.Id, cancellationToken);
         booking.Status = status;
         await bookingRepository.SaveChangesAsync(cancellationToken);
 
         await transaction.CommitAsync(cancellationToken);
         await UnlockAsync(booking);
+
+        var change = SeatChange.ForSeats(
+            booking.EventId, now, released.Select(t => (t.TicketId, t.SectionId, t.SeatId)), SeatAvailability.Available);
+        if (change is not null)
+        {
+            seatChanges.Publish(change);
+        }
     }
 
     /// <summary>Releases the booking's ticket lock in Redis. Best effort: the TTL removes whatever this misses.</summary>

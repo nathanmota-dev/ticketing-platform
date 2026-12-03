@@ -5,6 +5,7 @@ using ticketing_platform.DTOs;
 using ticketing_platform.Models;
 using ticketing_platform.Repositories;
 using ticketing_platform.Services.Locking;
+using ticketing_platform.Services.SeatChanges;
 using ticketing_platform.Services.Security;
 
 namespace ticketing_platform.Services;
@@ -16,6 +17,7 @@ public sealed class BookingService(
     ITicketRepository ticketRepository,
     ITicketLockService ticketLock,
     BookingHolds holds,
+    ISeatChangePublisher seatChanges,
     IOptions<BookingSettings> bookingSettings,
     TimeProvider timeProvider,
     TicketingMetrics metrics,
@@ -75,7 +77,10 @@ public sealed class BookingService(
             var invalidSection = request.GeneralAdmission.Any(g =>
                 !sections.TryGetValue(g.SectionId!.Value, out var section) || section.Type != VenueSectionType.GeneralAdmission);
 
-            if (invalidSection || !await AreSeatTicketsOnSaleAsync(ev.Id, request.TicketIds, now, cancellationToken))
+            var seatTickets = invalidSection
+                ? null
+                : await GetSeatTicketsOnSaleAsync(ev.Id, request.TicketIds, now, cancellationToken);
+            if (seatTickets is null)
             {
                 return Fail(ErrorCode.InvalidTickets);
             }
@@ -132,6 +137,14 @@ public sealed class BookingService(
                 "Booking {BookingId} reserved {TicketCount} tickets of event {EventId} for user {UserId}",
                 booking.Id, count, ev.Id, caller.UserId);
 
+            // After the commit, so nobody sees a seat taken by a reserve that rolled back.
+            var change = SeatChange.ForSeats(
+                ev.Id, now, seatTickets.Select(t => (t.TicketId, t.SectionId, t.SeatId)), SeatAvailability.Taken);
+            if (change is not null)
+            {
+                seatChanges.Publish(change);
+            }
+
             return await ToResponseAsync(booking, cancellationToken);
         }
         finally
@@ -174,7 +187,7 @@ public sealed class BookingService(
                 return Fail(ErrorCode.PaymentProviderUnavailable);
         }
 
-        await holds.ReleaseAsync(booking, BookingStatus.Cancelled, cancellationToken);
+        await holds.ReleaseAsync(booking, BookingStatus.Cancelled, now, cancellationToken);
 
         metrics.BookingCancelled();
         logger.LogInformation("Booking {BookingId} cancelled by user {UserId}", booking.Id, caller.UserId);
@@ -214,21 +227,22 @@ public sealed class BookingService(
     }
 
     /// <summary>
-    /// Whether every ticket exists, is a seat of the event, and isn't of a batch that hasn't opened yet. A ticket of
-    /// a batch before the one on sale is already taken: the conditional update rejects it as unavailable.
+    /// The requested seat tickets, when every one exists, is a seat of the event, and isn't of a batch that hasn't
+    /// opened yet; null otherwise. A ticket of a batch before the one on sale is already taken: the conditional update
+    /// rejects it as unavailable.
     /// </summary>
-    private async Task<bool> AreSeatTicketsOnSaleAsync(
+    private async Task<IReadOnlyList<ReserveCandidate>?> GetSeatTicketsOnSaleAsync(
         Guid eventId, IReadOnlyCollection<Guid> ticketIds, DateTime now, CancellationToken cancellationToken)
     {
         if (ticketIds.Count == 0)
         {
-            return true;
+            return [];
         }
 
         var candidates = await bookingRepository.GetReserveCandidatesAsync(ticketIds, cancellationToken);
         if (candidates.Count != ticketIds.Count || candidates.Any(c => c.EventId != eventId || c.SeatId is null))
         {
-            return false;
+            return null;
         }
 
         var stocks = await ticketRepository.GetBatchStocksAsync(eventId, now, cancellationToken: cancellationToken);
@@ -238,8 +252,10 @@ public sealed class BookingService(
             .GroupBy(b => b.SectionId)
             .ToDictionary(g => g.Key, g => g.Min(b => b.Number));
 
-        return candidates.All(c =>
+        var onSale = candidates.All(c =>
             !currentBatches.TryGetValue(c.SectionId, out var current) || batchNumbers[c.BatchId] <= current);
+
+        return onSale ? candidates : null;
     }
 
     private async Task<ServiceResult<BookingResponse>> ToResponseAsync(Booking booking, CancellationToken cancellationToken)

@@ -32,6 +32,26 @@ services:
       timeout: 5s
       retries: 10
 
+  # Seat changes (Features:RabbitMq): a fanout exchange "seat-changes" with one queue per API instance, streamed to the
+  # clients by SSE. Management UI at http://localhost:15672 (ticketing / ticketing) to see the exchange, the queues and
+  # their message rates. No volume: each queue lives as long as its instance. See Docs/assentos-em-tempo-real.md.
+  rabbitmq:
+    image: rabbitmq:4-management
+    container_name: ticketing-rabbitmq
+    restart: unless-stopped
+    # Local development credentials only. Keep them in sync with appsettings.json.
+    environment:
+      RABBITMQ_DEFAULT_USER: ticketing
+      RABBITMQ_DEFAULT_PASS: ticketing
+    ports:
+      - "127.0.0.1:5672:5672"     # AMQP: the API connects here
+      - "127.0.0.1:15672:15672"   # Management UI
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+
   # Observability in one container: OTel Collector + Tempo (traces) + Loki (logs) + Prometheus (metrics) + Grafana.
   # The API sends OTLP to the Collector, which forwards each signal to its store. See Docs/observabilidade.md.
   otel-lgtm:

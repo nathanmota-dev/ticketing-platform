@@ -282,6 +282,7 @@ Os tickets são inseridos com SQL em massa (`INSERT ... SELECT` com `uuidv7()` e
 
 - `GET /api/events/{id}/tickets`: todos os setores do local, com `ticketCount`, o `currentBatch` (`null` se esgotou ou não foi gerado) e a lista de lotes com `quantity` e `available`. A pista nunca é listada ticket a ticket.
 - `GET /api/events/{id}/tickets/sections/{sectionId}`: o setor e o mapa de assentos. Cada assento vem com o ticket, o lote, o preço e o status `available` (ticket livre do lote atual), `taken` (reservado ou vendido) ou `not_on_sale` (sem ticket, ou ticket de um lote que ainda não abriu). Na pista, `seats` vem vazio.
+- `GET /api/events/{id}/tickets/stream`: as mudanças do mapa em tempo real, por SSE. O client carrega o mapa e aplica as mudanças por cima (ver [`assentos-em-tempo-real.md`](assentos-em-tempo-real.md)).
 
 **Status do ticket:**
 
@@ -457,7 +458,7 @@ O cancel e a expiração de uma booking com pagamento pendente cancelam o Paymen
 | `POST /api/events`, `GET /api/events/mine` (eventos do caller, todos os status) | organizer, admin |
 | `PUT/DELETE /api/events/{id}`, `POST /api/events/{id}/publish`, `POST /api/events/{id}/cancel` | organizer dono, admin |
 | `POST /api/events/{id}/tickets` (gera um lote por setor) | organizer dono, admin |
-| `GET /api/events/{id}/tickets` (disponibilidade por setor e lote), `GET /api/events/{id}/tickets/sections/{sectionId}` (mapa de assentos) | qualquer um |
+| `GET /api/events/{id}/tickets` (disponibilidade por setor e lote), `GET /api/events/{id}/tickets/sections/{sectionId}` (mapa de assentos), `GET /api/events/{id}/tickets/stream` (mudanças do mapa por SSE) | qualquer um |
 | `POST /api/bookings` (reserve) | user logado |
 | `POST /api/bookings/{id}/checkout`, `POST /api/bookings/{id}/cancel`, `GET /api/bookings/{id}` | dono da booking, admin |
 | `GET /api/bookings/me` (minhas compras, paginado, filtro `status`) | user logado |

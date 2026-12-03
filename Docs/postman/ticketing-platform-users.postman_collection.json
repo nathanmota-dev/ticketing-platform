@@ -2,7 +2,7 @@
   "info": {
     "name": "Ticketing Platform - Users",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
-    "description": "Operações principais de auth, do CRUD de users, do CRUD de locais (venues), do CRUD de eventos, da geração de ingressos e da compra (bookings). Rode a collection inteira no Collection Runner, na ordem: o Postman guarda o cookie `ticketing.session` do último login e manda nos requests seguintes.\n\nA pasta `2. Users (admin)` loga com `adminEmail`/`adminPassword`; esse admin precisa existir no banco (local: `admin@admin.com` / `admin`).\n\nA pasta `3. Venues (organizer)` usa o admin só para criar um organizer; depois loga como esse organizer, que cadastra e edita o próprio local.\n\nA pasta `4. Events (organizer)` reusa o organizer da pasta 3: cadastra um local, cria um evento (draft), gera os ingressos, publica, lista, cancela e apaga um rascunho. Rode a pasta 3 antes.\n\nA pasta `5. Tickets (organizer)` também reusa o organizer da pasta 3: cadastra um local com pista e cadeiras, cria um evento, gera o 1º e o 2º lote, publica e consulta a disponibilidade e o mapa de assentos.\n\nA pasta `6. Bookings (customer)` loga com `customerEmail` (padrão `customer@customer.com` / `s3nha-forte`, que precisa existir no banco; a pasta 1 troca pelo customer que ela cadastra) e usa o evento publicado da pasta 5: escolhe um assento no mapa, reserva o assento e 2 lugares de pista, tenta reservar o mesmo assento de novo (barrado pelo lock no Redis, `409`), faz o checkout no Stripe (o pagamento em si é pela Stripe CLI), reserva e cancela outra, e lista as compras. Rode a pasta 5 antes.\n\nA pasta `7. Pagamentos: caminho triste (customer)` testa, um cenário por subpasta, o cartão recusado e a nova tentativa, o cancel com pagamento pendente (cancela o PaymentIntent), o cancel de booking paga (`409`), a expiração cancelando o PaymentIntent e o pagamento atrasado (vende com o assento livre, estorna com o assento tomado). Os pagamentos são pela Stripe CLI, e os passos estão na descrição de cada request. Rode a pasta 5 antes.\n\nTroque `baseUrl` nas variáveis da collection se a API não estiver em http://localhost:5158."
+    "description": "Operações principais de auth, do CRUD de users, do CRUD de locais (venues), do CRUD de eventos, da geração de ingressos e da compra (bookings). Rode a collection inteira no Collection Runner, na ordem: o Postman guarda o cookie `ticketing.session` do último login e manda nos requests seguintes.\n\nA pasta `2. Users (admin)` loga com `adminEmail`/`adminPassword`; esse admin precisa existir no banco (local: `admin@admin.com` / `admin`).\n\nA pasta `3. Venues (organizer)` usa o admin só para criar um organizer; depois loga como esse organizer, que cadastra e edita o próprio local.\n\nA pasta `4. Events (organizer)` reusa o organizer da pasta 3: cadastra um local, cria um evento (draft), gera os ingressos, publica, lista, cancela e apaga um rascunho. Rode a pasta 3 antes.\n\nA pasta `5. Tickets (organizer)` também reusa o organizer da pasta 3: cadastra um local com pista e cadeiras, cria um evento, gera o 1º e o 2º lote, publica e consulta a disponibilidade e o mapa de assentos.\n\nA pasta `6. Bookings (customer)` loga com `customerEmail` (padrão `customer@customer.com` / `s3nha-forte`, que precisa existir no banco; a pasta 1 troca pelo customer que ela cadastra) e usa o evento publicado da pasta 5: escolhe um assento no mapa, reserva o assento e 2 lugares de pista, tenta reservar o mesmo assento de novo (barrado pelo lock no Redis, `409`), faz o checkout no Stripe (o pagamento em si é pela Stripe CLI), reserva e cancela outra, e lista as compras. Rode a pasta 5 antes.\n\nA pasta `7. Pagamentos: caminho triste (customer)` testa, um cenário por subpasta, o cartão recusado e a nova tentativa, o cancel com pagamento pendente (cancela o PaymentIntent), o cancel de booking paga (`409`), a expiração cancelando o PaymentIntent e o pagamento atrasado (vende com o assento livre, estorna com o assento tomado). Os pagamentos são pela Stripe CLI, e os passos estão na descrição de cada request. Rode a pasta 5 antes.\n\nA pasta `8. Assentos em tempo real (RabbitMQ + SSE)` abre o stream SSE de assentos em duas instâncias da API (`baseUrl` e `baseUrl2`, com `Features:RabbitMq` ligada), reserva um assento numa e cancela na outra: os dois streams recebem as duas mudanças pela exchange fanout `seat-changes`. Os streams (8A) ficam abertos em abas próprias, fora do Runner; os passos estão na descrição da pasta. Rode a pasta 5 antes.\n\nTroque `baseUrl` (e `baseUrl2`) nas variáveis da collection se a API não estiver em http://localhost:5158."
   },
   "item": [
     {
@@ -3706,12 +3706,291 @@
           }
         }
       ]
+    },
+    {
+      "name": "8. Assentos em tempo real (RabbitMQ + SSE)",
+      "description": "Mudanças de assento em tempo real (`Docs/assentos-em-tempo-real.md`). Para ver o fanout do RabbitMQ entre instâncias: ligue `Features:RabbitMq` (e a seção `RabbitMq`, user/senha `ticketing`), suba duas instâncias (`dotnet run --launch-profile http` e `dotnet run --launch-profile http --urls http://localhost:5159`, que é o `baseUrl2`), abra os dois streams da 8A em abas separadas e rode a 8B (no Runner ou request a request). Os dois streams recebem o `seats` com `taken` da reserva feita no `baseUrl` e o `seats` com `available` do cancel feito no `baseUrl2`. Com a flag desligada e uma instância só, use só o stream 87 e troque `baseUrl2` por `baseUrl`. Para ver a fila de cada instância: http://localhost:15672 (`ticketing` / `ticketing`), em Exchanges > `seat-changes` e Queues > `seat-changes.*`. Usa o evento publicado da pasta 5: rode a pasta 5 antes.",
+      "item": [
+        {
+          "name": "8A. Streams (abrir em abas, fora do Runner)",
+          "description": "Um stream por instância. Deixe os dois abertos enquanto roda a 8B.",
+          "item": [
+            {
+              "name": "87. Stream de assentos (instância 1)",
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "text/event-stream"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/events/{{eventId}}/tickets/stream",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "events",
+                    "{{eventId}}",
+                    "tickets",
+                    "stream"
+                  ]
+                },
+                "description": "Stream SSE da instância 1 (`baseUrl`). Abra numa aba própria e clique em Send: a resposta fica aberta e mostra os eventos chegando (`ready` logo ao conectar, `heartbeat` a cada 15 s sem nada, `seats` a cada reserva ou cancel de assento, `resync` quando o RabbitMQ volta). Público, não precisa de login. Feche com Cancel. Não roda no Runner, porque a resposta não termina."
+              }
+            },
+            {
+              "name": "88. Stream de assentos (instância 2)",
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "text/event-stream"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl2}}/api/events/{{eventId}}/tickets/stream",
+                  "host": [
+                    "{{baseUrl2}}"
+                  ],
+                  "path": [
+                    "api",
+                    "events",
+                    "{{eventId}}",
+                    "tickets",
+                    "stream"
+                  ]
+                },
+                "description": "Stream SSE da instância 2 (`baseUrl2`). Abra numa aba própria e clique em Send: a resposta fica aberta e mostra os eventos chegando (`ready` logo ao conectar, `heartbeat` a cada 15 s sem nada, `seats` a cada reserva ou cancel de assento, `resync` quando o RabbitMQ volta). Público, não precisa de login. Feche com Cancel. Não roda no Runner, porque a resposta não termina."
+              }
+            }
+          ]
+        },
+        {
+          "name": "8B. Reservar e cancelar um assento (customer)",
+          "description": "Reserva na instância 1 e cancela na instância 2: a sessão fica no PostgreSQL, então o mesmo cookie vale nas duas.",
+          "item": [
+            {
+              "name": "89. Login como customer",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Status 200\", () => pm.response.to.have.status(200));"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/auth/login",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "auth",
+                    "login"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"email\": \"{{customerEmail}}\",\n  \"password\": \"s3nha-forte\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "name": "90. Mapa de assentos (escolher assento)",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Status 200\", () => pm.response.to.have.status(200));",
+                      "// Primeiro assento livre do lote à venda.",
+                      "pm.collectionVariables.set(\"realtimeSeatTicketId\", pm.response.json().seats.find(s => s.status === \"available\").ticketId);"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/events/{{eventId}}/tickets/sections/{{seatedSectionId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "events",
+                    "{{eventId}}",
+                    "tickets",
+                    "sections",
+                    "{{seatedSectionId}}"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "91. Reservar assento (instância 1)",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Status 201\", () => pm.response.to.have.status(201));",
+                      "pm.collectionVariables.set(\"realtimeBookingId\", pm.response.json().id);",
+                      "// Os streams 87 e 88 recebem: event: seats, com este ticketId e status \"taken\"."
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/bookings",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "bookings"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"eventId\": \"{{eventId}}\",\n  \"ticketIds\": [\n    \"{{realtimeSeatTicketId}}\"\n  ]\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "description": "Depois do commit, a instância 1 publica a mudança na exchange `seat-changes`; cada instância recebe pela própria fila e repassa aos seus streams."
+              }
+            },
+            {
+              "name": "92. Cancelar reserva (instância 2)",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Status 200\", () => pm.response.to.have.status(200));",
+                      "// Os streams 87 e 88 recebem: event: seats, com o mesmo ticketId e status \"available\"."
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl2}}/api/bookings/{{realtimeBookingId}}/cancel",
+                  "host": [
+                    "{{baseUrl2}}"
+                  ],
+                  "path": [
+                    "api",
+                    "bookings",
+                    "{{realtimeBookingId}}",
+                    "cancel"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "93. Logout do customer",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Status 204\", () => pm.response.to.have.status(204));"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/auth/logout",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "auth",
+                    "logout"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
     }
   ],
   "variable": [
     {
       "key": "baseUrl",
       "value": "http://localhost:5158"
+    },
+    {
+      "key": "baseUrl2",
+      "value": "http://localhost:5159"
     },
     {
       "key": "adminEmail",
@@ -3851,6 +4130,14 @@
     },
     {
       "key": "takerBookingId",
+      "value": ""
+    },
+    {
+      "key": "realtimeSeatTicketId",
+      "value": ""
+    },
+    {
+      "key": "realtimeBookingId",
       "value": ""
     }
   ]

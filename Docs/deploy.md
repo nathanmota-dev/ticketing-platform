@@ -26,12 +26,12 @@ Booleanos no config (`Features:*`, classe `FeatureSettings`), lidos no `Program.
 | Flag | Ligada | Desligada |
 |---|---|---|
 | `Features:Cache` | `CachedEventService`, um decorator do `IEventService`, guarda no Redis os detalhes e a listagem pública de eventos (ver [`eventos-e-reservas.md`](eventos-e-reservas.md#cache-de-eventos)). TTLs em `EventCache:*` | O `EventService` lê direto do banco |
-| `Features:RabbitMq` | O publisher de mudança de assento usa a exchange *fanout* do RabbitMQ (uma fila por instância), e o consumer de *hold-expiry* expira as bookings vencidas pela dead-letter exchange | O publisher fica em memória (`Channel<T>`), o que basta com uma instância só. A expiração do hold fica só lazy (a que já existe) |
+| `Features:RabbitMq` | O publisher de mudança de assento usa a exchange *fanout* `seat-changes` do RabbitMQ (uma fila por instância, ver [`assentos-em-tempo-real.md`](assentos-em-tempo-real.md)). Com a próxima etapa, o consumer de *hold-expiry* vai expirar as bookings vencidas pela dead-letter exchange. Conexão na seção `RabbitMq` | O publisher fica em memória e entrega direto ao SSE da mesma instância, o que basta com uma instância só. A expiração do hold fica só lazy (a que já existe) |
 | `Features:WaitingQueue` | As rotas de compra exigem o passe de admissão da fila no Redis | As rotas de compra não passam pela fila |
 
 ### Sem RabbitMQ
 
-- **Assentos em tempo real:** o fanout só serve para avisar as outras instâncias. Com um dyno, o publisher em memória entrega a mudança ao SSE da mesma instância. A interface (`ISeatChangePublisher`) tem as duas implementações.
+- **Assentos em tempo real:** o fanout só serve para avisar as outras instâncias. Com um dyno, o publisher em memória (`InMemorySeatChangePublisher`) entrega a mudança ao SSE da mesma instância. A interface (`ISeatChangePublisher`) tem as duas implementações, e o `AddSeatChanges` escolhe pela flag.
 - **Expiração do hold:** a expiração lazy continua valendo. Quando alguém lê ou altera uma booking vencida, ela é marcada como `expired` e o PaymentIntent pendente dela é cancelado. Os tickets voltam a ficar livres do mesmo jeito, porque o update condicional da reserva considera vencido o hold expirado. O consumer só adianta a mudança de status no banco e o aviso por SSE.
 
 ### Sem a waiting queue
@@ -39,6 +39,10 @@ Booleanos no config (`Features:*`, classe `FeatureSettings`), lidos no `Program.
 A fila só protege o PostgreSQL quando o número de compradores simultâneos passa do N. Num deploy de portfólio isso não acontece, então ela pode ficar desligada. Ligada, ela é **fail-open** como o ticket lock: com o Redis fora do ar, a compra segue para o banco, que continua decidindo pelo update condicional.
 
 Com as três flags desligadas, o Redis no `demo` atende só o ticket lock e o rate limit por user, os dois fail-open.
+
+### SSE no Heroku
+
+O router do Heroku corta uma resposta que não manda bytes por 55 s. O stream de assentos manda um `heartbeat` a cada 15 s sem mudança, então a conexão fica aberta. Cada client SSE segura uma conexão do dyno enquanto o mapa está aberto.
 
 ## Decisões
 
@@ -61,7 +65,9 @@ Os dois ambientes saem do mesmo código, e só mudam os planos, o número de dyn
 ## Pendências
 
 - [x] Flag `Features:Cache`, com o cache de eventos.
-- [ ] Flags `Features:RabbitMq` e `Features:WaitingQueue`, junto com as features.
+- [x] Flag `Features:RabbitMq`, com os assentos em tempo real (fanout + SSE).
+- [ ] Consumer de *hold-expiry* atrás da mesma `Features:RabbitMq`.
+- [ ] Flag `Features:WaitingQueue`, junto com a feature.
 - [ ] Aplicar o contexto do RLS por transação, para a API poder usar a connection string *pooled* do Neon e o PgBouncer do `scale`.
 - [ ] Terraform com os perfis `demo` e `scale`.
 - [ ] Deploy do `demo` no Heroku com Neon e Upstash.

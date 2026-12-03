@@ -29,6 +29,11 @@ public sealed class TicketingMetrics
     private readonly Counter<long> _eventCacheUnavailable;
     private readonly Counter<long> _rateLimitRejected;
     private readonly Counter<long> _rateLimitUnavailable;
+    private readonly Counter<long> _seatChangesPublished;
+    private readonly Counter<long> _seatChangesDropped;
+    private readonly Counter<long> _seatChangesDelivered;
+    private readonly Counter<long> _seatStreamResyncs;
+    private readonly UpDownCounter<long> _seatStreamClients;
 
     public TicketingMetrics(IMeterFactory meterFactory)
     {
@@ -78,6 +83,17 @@ public sealed class TicketingMetrics
         _rateLimitUnavailable = meter.CreateCounter<long>(
             "ticketing.rate_limit.unavailable", "{request}",
             "Rate limit checks that couldn't reach Redis (the request went on).");
+        _seatChangesPublished = meter.CreateCounter<long>(
+            "ticketing.seat_changes.published", "{change}", "Seat changes published after a reserve or a release.");
+        _seatChangesDropped = meter.CreateCounter<long>(
+            "ticketing.seat_changes.dropped", "{change}",
+            "Seat changes lost on the way (publish buffer full, broker down, or an unreadable message), by reason.");
+        _seatChangesDelivered = meter.CreateCounter<long>(
+            "ticketing.seat_changes.delivered", "{delivery}", "Seat changes handed to SSE clients of this instance.");
+        _seatStreamResyncs = meter.CreateCounter<long>(
+            "ticketing.seat_stream.resyncs", "{client}", "SSE clients told to reload the seat map, by reason.");
+        _seatStreamClients = meter.CreateUpDownCounter<long>(
+            "ticketing.seat_stream.clients", "{client}", "SSE clients connected to this instance's seat stream.");
     }
 
     public void BookingReserved(int ticketCount)
@@ -122,4 +138,21 @@ public sealed class TicketingMetrics
     public void RateLimitRejected(string policy) => _rateLimitRejected.Add(1, new KeyValuePair<string, object?>("policy", policy));
 
     public void RateLimitUnavailable() => _rateLimitUnavailable.Add(1);
+
+    public void SeatChangePublished() => _seatChangesPublished.Add(1);
+
+    /// <param name="reason"><c>buffer_full</c>, <c>broker_unavailable</c> or <c>invalid_message</c>.</param>
+    public void SeatChangeDropped(string reason) =>
+        _seatChangesDropped.Add(1, new KeyValuePair<string, object?>("reason", reason));
+
+    public void SeatChangeDelivered(int clients) => _seatChangesDelivered.Add(clients);
+
+    /// <param name="reason"><c>slow_client</c> or <c>broker_reconnected</c>.</param>
+    /// <param name="clients">How many clients were told.</param>
+    public void SeatChangeResync(string reason, int clients) =>
+        _seatStreamResyncs.Add(clients, new KeyValuePair<string, object?>("reason", reason));
+
+    public void SeatStreamSubscribed() => _seatStreamClients.Add(1);
+
+    public void SeatStreamUnsubscribed() => _seatStreamClients.Add(-1);
 }

@@ -147,6 +147,7 @@ Configuração em `Common/Telemetry/TelemetryExtensions.cs`, chamada no `Program
 - **Npgsql:** um span por query, com o texto do SQL.
 - **Redis (StackExchange.Redis):** um span por comando, como os scripts do lock de ticket (`EVALSHA`) no `POST /api/bookings` e os `GET`/`SET` do cache de eventos.
 - **HttpClient:** chamadas HTTP de saída (hoje nenhuma; servirá para o Stripe e outros serviços).
+- **RabbitMQ (`RabbitMQ.Client`):** um span no publish da mudança de assento e um no recebimento em cada instância (só com `Features:RabbitMq` ligada). O contexto do trace vai nos headers da mensagem, então o trace do `POST /api/bookings` chega ao consumer de todas as instâncias.
 
 ### Métricas
 
@@ -173,6 +174,11 @@ Configuração em `Common/Telemetry/TelemetryExtensions.cs`, chamada no `Program
 | `ticketing_event_cache_hits_total` | Leitura pública de evento respondida pelo cache no Redis (só com `Features:Cache` ligada). A tag `kind` é `details` ou `list`. |
 | `ticketing_event_cache_misses_total` | Leitura que não estava no cache e foi ao banco. `hits / (hits + misses)` é a taxa de acerto, por `kind`. |
 | `ticketing_event_cache_unavailable_total` | Chamada ao cache que não alcançou o Redis (`kind`: `details`, `list` ou `invalidate`). A leitura foi ao banco (fail-open). |
+| `ticketing_seat_changes_published_total` | Mudança de assento publicada depois de um reserve ou de um release (cancel ou expiração). |
+| `ticketing_seat_changes_dropped_total` | Mudança perdida no caminho, por `reason`: `buffer_full` (o buffer do publisher encheu), `broker_unavailable` (o RabbitMQ estava fora do ar) ou `invalid_message` (mensagem ilegível na fila). Acima de zero, os clients recebem `resync` quando a conexão volta. |
+| `ticketing_seat_changes_delivered_total` | Mudança entregue a um client SSE desta instância (uma por client). |
+| `ticketing_seat_stream_resyncs_total` | Client SSE mandado recarregar o mapa, por `reason`: `slow_client` ou `broker_reconnected`. |
+| `ticketing_seat_stream_clients` | Clients SSE conectados agora nesta instância (sobe e desce). |
 
 As métricas **não levam ids** (de usuário, reserva ou evento) como tag. Cada valor diferente vira uma série nova no Prometheus, e isso explode o armazenamento. Para investigar uma reserva específica, use os logs e os traces.
 
@@ -189,5 +195,4 @@ Todo `ILogger` da API vai para o Loki, além do console. Cada log leva `trace_id
 ## Próximos passos
 
 - **Um container por peça** (Collector, Tempo, Loki, Prometheus e Grafana separados), quando for preciso mexer na config do Collector: amostragem de traces, filtros e remoção de atributos. A API não muda, só o compose.
-- **RabbitMQ** instrumentado quando entrar, para o trace seguir a requisição pela fila. O Redis já está.
 - **Dashboards e alertas** no Grafana: taxa de conflitos de reserva e p95 do `POST /api/bookings` sob carga.

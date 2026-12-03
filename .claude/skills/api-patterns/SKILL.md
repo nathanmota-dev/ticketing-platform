@@ -145,6 +145,7 @@ public sealed class EventService(IEventRepository eventRepository, ILogger<Event
 - Normalize input before use (`EmailNormalizer.Normalize`, `Trim()`).
 - Log state changes with structured ids: `logger.LogInformation("User {UserId} created", user.Id);`. Never log passwords, hashes, cookies or emails of failed logins.
 - Logs, HTTP and database calls already reach OpenTelemetry (`Common/Telemetry/TelemetryExtensions.cs`). Count business events in `Common/Telemetry/TicketingMetrics.cs` (inject it, add a method per event) and never tag a metric with ids: every distinct value is a new time series. Assert counters with `MetricCollector<long>` and `TestMeterFactory` (see `BookingServiceTests`).
+- A change that frees or takes a seat ticket announces it after the commit with `ISeatChangePublisher.Publish(SeatChange.ForSeats(...))` (`Services/SeatChanges/`), never before: it's best effort, never throws or waits, and the SSE clients apply it to the seat map (see `BookingService.ReserveAsync`, `BookingHolds.ReleaseAsync`). RabbitMQ is only the transport between instances, behind `Features:RabbitMq`.
 - Reuse other services instead of duplicating rules (e.g. `AuthService.RegisterAsync` calls `IUserService.CreateAsync`).
 - Changes that affect who the user is (roles, email, password, delete) must revoke sessions with `ISessionRepository.RevokeAllForUserAsync` before the `SaveChangesAsync`. When the user changes their own data, use `RevokeOthersForUserAsync` to keep the current session, and have the controller re-issue its cookie.
 
@@ -207,7 +208,7 @@ public sealed class EventResponse
 ## Tests
 
 - `tests/TicketingPlatform.Tests/<Folder>/<Class>Tests.cs`, xUnit + Moq, no database.
-- Exception: behavior that only a real PostgreSQL shows (conditional updates, races) goes in `Integration/` with `PostgresFixture` (Testcontainers, `postgres:18`, migrations applied) and `[DockerFact]`, which skips the test when Docker isn't available. Each simulated request gets its own `AppDbContext` (see `BookingConcurrencyTests`). Redis behavior (Lua scripts, TTL) uses `RedisFixture` (`redis:8`) the same way (see `RedisTicketLockServiceTests`).
+- Exception: behavior that only a real PostgreSQL shows (conditional updates, races) goes in `Integration/` with `PostgresFixture` (Testcontainers, `postgres:18`, migrations applied) and `[DockerFact]`, which skips the test when Docker isn't available. Each simulated request gets its own `AppDbContext` (see `BookingConcurrencyTests`). Redis behavior (Lua scripts, TTL) uses `RedisFixture` (`redis:8`) the same way (see `RedisTicketLockServiceTests`). RabbitMQ behavior (fanout, queues, recovery) uses `RabbitMqFixture` (`rabbitmq:4-management`), whose management API shows queues, arguments and bindings (see `RabbitMqSeatChangesTests`).
 - **Service tests** cover business rules: mock repositories, assert the result and `Verify` saves (`Times.Once` on success, `Times.Never` on failure).
 - **Controller tests** only check the HTTP mapping: mock the service, assert the `ActionResult` type, status code and `ErrorResponse.Code`. For sign-in/out, put a mocked `IAuthenticationService` in `HttpContext.RequestServices`.
 - Name tests `Method_Outcome_Condition` (`Create_FailsWithEmailAlreadyInUse_AndDoesNotSave`), group them with `// ---- Create ----` comments, and use `[Theory]` + `[InlineData]` for variations.

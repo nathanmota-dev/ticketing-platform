@@ -11,6 +11,12 @@ public sealed class FeatureSettings
     /// <summary>Caches the public event reads (details and list) in Redis, in front of the database.</summary>
     public bool Cache { get; init; }
 
+    /// <summary>
+    /// Sends the seat changes to every API instance through a RabbitMQ fanout exchange (one queue per instance). Off,
+    /// they only reach the SSE clients of the instance that made them, which is enough with one instance.
+    /// </summary>
+    public bool RabbitMq { get; init; }
+
     /// <summary>Reads the section, or every flag off without it.</summary>
     public static FeatureSettings From(IConfiguration configuration) =>
         configuration.GetSection(SectionName).Get<FeatureSettings>() ?? new FeatureSettings();
