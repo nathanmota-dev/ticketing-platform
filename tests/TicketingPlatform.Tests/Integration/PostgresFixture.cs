@@ -54,3 +54,15 @@ public sealed class DockerFactAttribute : FactAttribute
         }
     }
 }
+
+/// <summary>A <see cref="DockerFactAttribute"/> with data: skipped, not failed, on machines without Docker.</summary>
+public sealed class DockerTheoryAttribute : TheoryAttribute
+{
+    public DockerTheoryAttribute()
+    {
+        if (!DockerFactAttribute.IsDockerAvailable)
+        {
+            Skip = "Docker isn't available.";
+        }
+    }
+}

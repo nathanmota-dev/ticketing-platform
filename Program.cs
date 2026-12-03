@@ -13,6 +13,7 @@ using ticketing_platform.DTOs;
 using ticketing_platform.Models;
 using ticketing_platform.Repositories;
 using ticketing_platform.Services;
+using ticketing_platform.Services.Caching;
 using ticketing_platform.Services.Locking;
 using ticketing_platform.Services.Payments;
 using ticketing_platform.Services.Security;
@@ -46,7 +47,6 @@ builder.Services.AddScoped<IAuthService, AuthService>();
 builder.Services.AddScoped<IVenueRepository, VenueRepository>();
 builder.Services.AddScoped<IVenueService, VenueService>();
 builder.Services.AddScoped<IEventRepository, EventRepository>();
-builder.Services.AddScoped<IEventService, EventService>();
 builder.Services.AddScoped<ITicketRepository, TicketRepository>();
 builder.Services.AddScoped<ITicketService, TicketService>();
 builder.Services.AddOptions<TicketSettings>()
@@ -67,6 +67,9 @@ builder.Services.AddScoped<IBookingService, BookingService>();
 // Ticket lock in Redis, in front of the database; fails open to PostgreSQL. See Docs/eventos-e-reservas.md.
 builder.Services.AddTicketLock(builder.Configuration);
 builder.Services.AddScoped<BookingHolds>();
+
+// Events, with the public reads cached in Redis when Features:Cache is on. See Docs/deploy.md.
+builder.Services.AddEventService(builder.Configuration);
 
 // Payments: the rules (PaymentService) only see IPaymentProvider; Stripe is the provider. See Docs/pagamentos.md.
 builder.Services.AddOptions<StripeSettings>()

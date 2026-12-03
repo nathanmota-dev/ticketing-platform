@@ -24,6 +24,9 @@ public sealed class TicketingMetrics
     private readonly Counter<long> _bookingsExpired;
     private readonly Counter<long> _ticketLockConflicts;
     private readonly Counter<long> _ticketLockUnavailable;
+    private readonly Counter<long> _eventCacheHits;
+    private readonly Counter<long> _eventCacheMisses;
+    private readonly Counter<long> _eventCacheUnavailable;
 
     public TicketingMetrics(IMeterFactory meterFactory)
     {
@@ -61,6 +64,13 @@ public sealed class TicketingMetrics
         _ticketLockUnavailable = meter.CreateCounter<long>(
             "ticketing.ticket_lock.unavailable", "{call}",
             "Ticket lock calls that couldn't reach Redis (the reserve falls back to the database).");
+        _eventCacheHits = meter.CreateCounter<long>(
+            "ticketing.event_cache.hits", "{read}", "Public event reads answered by the cache in Redis.");
+        _eventCacheMisses = meter.CreateCounter<long>(
+            "ticketing.event_cache.misses", "{read}", "Public event reads not in the cache, answered by the database.");
+        _eventCacheUnavailable = meter.CreateCounter<long>(
+            "ticketing.event_cache.unavailable", "{call}",
+            "Event cache calls that couldn't reach Redis (reads fall back to the database).");
     }
 
     public void BookingReserved(int ticketCount)
@@ -90,4 +100,15 @@ public sealed class TicketingMetrics
     public void TicketLockConflict() => _ticketLockConflicts.Add(1);
 
     public void TicketLockUnavailable() => _ticketLockUnavailable.Add(1);
+
+    /// <param name="kind">What was read: <c>details</c> or <c>list</c> (a fixed set, never an id).</param>
+    public void EventCacheHit(string kind) => _eventCacheHits.Add(1, KindTag(kind));
+
+    /// <param name="kind">What was read: <c>details</c> or <c>list</c>.</param>
+    public void EventCacheMiss(string kind) => _eventCacheMisses.Add(1, KindTag(kind));
+
+    /// <param name="kind">What was called: <c>details</c>, <c>list</c> or <c>invalidate</c>.</param>
+    public void EventCacheUnavailable(string kind) => _eventCacheUnavailable.Add(1, KindTag(kind));
+
+    private static KeyValuePair<string, object?> KindTag(string kind) => new("kind", kind);
 }
