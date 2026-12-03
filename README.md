@@ -2,6 +2,17 @@
 
 Plataforma de venda de ingressos para eventos, no estilo do Ticketmaster: busca de eventos, visualização de detalhes e reserva e compra de ingressos. O foco é aguentar o pico da abertura de vendas: muita leitura ao mesmo tempo e muita disputa pelos mesmos assentos.
 
+## Stack
+
+- .NET 10 (ASP.NET Core)
+- PostgreSQL com Entity 
+- Framework Core
+- Redis
+- Stripe
+- OpenTelemetry + Grafana
+- xUnit com Testcontainers
+- RabbitMQ
+
 ## Arquitetura
 
 ```mermaid
@@ -51,7 +62,7 @@ cp appsettings.json.template appsettings.json   # config local, já aponta para 
 docker compose up -d                            # PostgreSQL, Redis e Grafana (LGTM)
 dotnet tool restore                             # dotnet-ef
 dotnet ef database update                       # aplica as migrations
-dotnet run --launch-profile http                # API + Swagger em http://localhost:5158/swagger
+dotnet watch -- run                             # API + Swagger em http://localhost:5158/swagger
 ```
 
 Pronto: a API sobe com o Swagger aberto, e o Grafana fica em http://localhost:3001.
@@ -62,8 +73,6 @@ Para testar o pagamento, troque as chaves `Stripe:*` do `appsettings.json` pelas
 stripe listen --events payment_intent.succeeded,payment_intent.payment_failed,payment_intent.canceled \
   --forward-to localhost:5158/api/payments/stripe/webhook
 ```
-
-Os testes rodam com `dotnet test`. Os de concorrência usam Testcontainers e são pulados sem Docker.
 
 ## Funcionalidades
 
@@ -90,7 +99,3 @@ Os testes rodam com `dotnet test`. Os de concorrência usam Testcontainers e sã
 - Réplica de leitura do PostgreSQL (talvez).
 - Teste de carga com k6, com os números registrados aqui.
 - Deploy de demo no Heroku (ver [`Docs/deploy.md`](Docs/deploy.md)).
-
-## Stack
-
-.NET 10 (ASP.NET Core), PostgreSQL com Entity Framework Core, Redis, Stripe, OpenTelemetry + Grafana, xUnit com Testcontainers. RabbitMQ planejado.
