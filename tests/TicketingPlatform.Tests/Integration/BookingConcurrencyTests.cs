@@ -6,6 +6,7 @@ using Moq;
 using ticketing_platform.Common;
 using ticketing_platform.Common.Telemetry;
 using ticketing_platform.Data;
+using ticketing_platform.Data.Security;
 using ticketing_platform.DTOs;
 using ticketing_platform.Models;
 using ticketing_platform.Repositories;
@@ -129,6 +130,7 @@ public class BookingConcurrencyTests(PostgresFixture db, RedisFixture redis)
             new PaymentRepository(context),
             new BookingRepository(context),
             Holds(context),
+            new DbAccessContext(),
             Clock(),
             Metrics,
             NullLogger<PaymentService>.Instance);

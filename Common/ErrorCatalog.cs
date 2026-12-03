@@ -13,6 +13,7 @@ public static class ErrorCatalog
         [ErrorCode.Conflict] = new(StatusCodes.Status409Conflict, "The request conflicts with existing data."),
         [ErrorCode.Unauthorized] = new(StatusCodes.Status401Unauthorized, "You need to log in to access this resource."),
         [ErrorCode.Forbidden] = new(StatusCodes.Status403Forbidden, "You don't have permission to access this resource."),
+        [ErrorCode.TooManyRequests] = new(StatusCodes.Status429TooManyRequests, "Too many requests. Try again later."),
         [ErrorCode.UserNotFound] = new(StatusCodes.Status404NotFound, "User not found."),
         [ErrorCode.EmailAlreadyInUse] = new(StatusCodes.Status409Conflict, "Email is already in use."),
         [ErrorCode.InvalidRoles] = new(StatusCodes.Status400BadRequest, "One or more roles don't exist."),

@@ -9,6 +9,7 @@ using Microsoft.Extensions.Options;
 using ticketing_platform.Common;
 using ticketing_platform.Common.Telemetry;
 using ticketing_platform.Data;
+using ticketing_platform.Data.Security;
 using ticketing_platform.DTOs;
 using ticketing_platform.Models;
 using ticketing_platform.Repositories;
@@ -16,6 +17,7 @@ using ticketing_platform.Services;
 using ticketing_platform.Services.Caching;
 using ticketing_platform.Services.Locking;
 using ticketing_platform.Services.Payments;
+using ticketing_platform.Services.RateLimiting;
 using ticketing_platform.Services.Security;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -34,10 +36,21 @@ if (string.IsNullOrWhiteSpace(databaseSettings?.Host) ||
     throw new InvalidOperationException("Database settings are not configured.");
 }
 
-builder.Services.AddDbContext<AppDbContext>(options =>
+// Row-level security on bookings, booking_items and payments: every connection of a request runs as the app role with
+// the caller (RowLevelSecurityInterceptor). Not at design time, so `dotnet ef` migrates as the owner. See Docs/rate-limit-e-rls.md.
+builder.Services.AddScoped<DbAccessContext>();
+builder.Services.AddScoped<RowLevelSecurityInterceptor>();
+builder.Services.AddDbContext<AppDbContext>((services, options) =>
+{
     options
         .UseNpgsql(databaseSettings.ToConnectionString())
-        .UseSnakeCaseNamingConvention());
+        .UseSnakeCaseNamingConvention();
+
+    if (!EF.IsDesignTime)
+    {
+        options.AddInterceptors(services.GetRequiredService<RowLevelSecurityInterceptor>());
+    }
+});
 
 builder.Services.AddScoped<IUserRepository, UserRepository>();
 builder.Services.AddScoped<IRoleRepository, RoleRepository>();
@@ -65,7 +78,15 @@ builder.Services.AddScoped<IBookingRepository, BookingRepository>();
 builder.Services.AddScoped<IBookingService, BookingService>();
 
 // Ticket lock in Redis, in front of the database; fails open to PostgreSQL. See Docs/eventos-e-reservas.md.
-builder.Services.AddTicketLock(builder.Configuration);
+builder.Services.AddRedis(builder.Configuration);
+builder.Services.AddTicketLock();
+
+// Per-user rate limit on sensitive routes (the limit per IP is the load balancer's). Fails open. See Docs/rate-limit-e-rls.md.
+builder.Services.AddOptions<RateLimitSettings>()
+    .BindConfiguration(RateLimitSettings.SectionName)
+    .Validate(settings => settings.IsValid(), "Every RateLimiting policy needs a positive PermitLimit and WindowSeconds.")
+    .ValidateOnStart();
+builder.Services.AddSingleton<IUserRateLimiter, RedisUserRateLimiter>();
 builder.Services.AddScoped<BookingHolds>();
 
 // Events, with the public reads cached in Redis when Features:Cache is on. See Docs/deploy.md.
@@ -163,6 +184,7 @@ if (app.Environment.IsDevelopment())
 app.UseHttpsRedirection();
 
 app.UseAuthentication();
+app.UseRowLevelSecurity();
 app.UseAuthorization();
 
 app.MapControllers();

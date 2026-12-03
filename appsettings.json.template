@@ -23,6 +23,12 @@
   "Bookings": {
     "HoldMinutes": 10
   },
+  "RateLimiting": {
+    "Reserve": {
+      "PermitLimit": 5,
+      "WindowSeconds": 60
+    }
+  },
   "Tickets": {
     "MinPrice": 1.00
   },

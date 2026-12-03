@@ -7,7 +7,7 @@ public static class EventCacheServiceCollectionExtensions
     /// <summary>
     /// Registers <see cref="IEventService"/>. With <c>Features:Cache</c> off it's <see cref="EventService"/>, which reads
     /// the database; with it on, <see cref="CachedEventService"/> wraps it with the Redis cache. Call it after
-    /// <c>AddTicketLock</c>, which registers the Redis connection this reuses.
+    /// <c>AddRedis</c>, which registers the Redis connection this reuses.
     /// </summary>
     public static IServiceCollection AddEventService(this IServiceCollection services, IConfiguration configuration)
     {

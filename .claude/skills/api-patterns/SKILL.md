@@ -73,6 +73,7 @@ Rules:
   - Routes for admins and organizers use `AuthorizationPolicies.AdminOrOrganizer`. Ownership ("an organizer only changes what they created") can't be an attribute: the controller builds the caller with `SessionClaims.GetCurrentUser(User)` (answer `Error(ErrorCode.Unauthorized)` when it's null), passes it to the service, and the service checks `caller.CanManage(ownerId)` and returns `ErrorCode.Forbidden` (403, not 404: the resource is public). See `VenuesController` / `VenueService`.
   - Keep `[Authorize]` on logged-in routes anyway, to make them explicit.
   - Read the caller with `SessionClaims.GetUserId(User)` / `GetSessionId(User)`.
+  - Sensitive logged-in routes (reserve, joining the waiting queue) get `[UserRateLimit(RateLimitPolicies.X)]` (`Controllers/Filters/`), with the policy's limit in `RateLimitSettings`, and document `429` (`<c>TooManyRequests</c>`).
 - The controller is the only layer that touches `HttpContext` (sign-in/out, IP, headers).
 
 ## Swagger documentation (required on every action)
@@ -110,6 +111,7 @@ by the `InvalidModelStateResponseFactory` in `Program.cs` (camelCase field names
 | 403 | Not the owner of the resource (checked in the service) | `Forbidden` |
 | 404 | Resource missing (soft-deleted counts as missing; so does a draft event the caller can't see) | `UserNotFound`, `VenueNotFound`, `VenueSectionNotFound`, `EventNotFound`, `BookingNotFound` (also for another user's booking: it's private) |
 | 409 | Conflicts with existing data or the resource's status | `EmailAlreadyInUse`, `Conflict`, `LastAdmin`, `SectionNameInUse`, `LastVenueSection`, `VenueHasUpcomingEvents`, `InvalidEventStatus`, `EventAlreadyStarted`, `EventHasNoTickets`, `SectionCapacityExceeded`, `EventHasTickets`, `SectionHasTickets`, `TicketsUnavailable`, `InvalidBookingStatus`, `BookingExpired`, `BookingBelowMinimumCharge`, `HoldTooShort`, `PaymentInProgress` |
+| 429 | Over the per-user rate limit (`[UserRateLimit]`), with `Retry-After` | `TooManyRequests` |
 | 500 | Unexpected exception | `InternalError` |
 | 502 | The payment provider failed (nothing charged or cancelled; retry). On the webhook, Stripe retries | `PaymentProviderUnavailable` |
 
@@ -155,7 +157,7 @@ public sealed class EventService(IEventRepository eventRepository, ILogger<Event
 - Text search uses `EF.Functions.ILike` with `LikePattern.Contains(term)` (partial) or `LikePattern.Escape(term)` (exact, case-insensitive) from `Common/LikePattern.cs`.
 - Bulk inserts (thousands of rows) skip the change tracker: `Database.ExecuteSqlAsync` with an interpolated `INSERT ... SELECT` (`uuidv7()`, `generate_series`), inside a transaction from the repository (`BeginTransactionAsync`). They run right away, not on `SaveChangesAsync` (see `TicketRepository`).
 - Updates that must not race (e.g. holding a ticket) are one conditional SQL `UPDATE ... WHERE <still free>`; the service compares the affected rows with what it asked for and returns before the commit when they differ, so disposing the transaction rolls back (see `BookingRepository`). Rows many requests fight over take `FOR UPDATE SKIP LOCKED`, so a loser gives up at once instead of waiting on the row lock.
-- Redis (`Services/Locking/`) only filters in front of PostgreSQL, never replaces it: the database keeps the final say, Redis errors are caught and the call fails open (`TicketLockResult.Unavailable`), and multi-key changes are atomic Lua scripts (see `RedisTicketLockService`).
+- Redis (`Services/Locking/`) only filters in front of PostgreSQL, never replaces it: the database keeps the final say, Redis errors are caught and the call fails open (`TicketLockResult.Unavailable`), and new Redis code uses no Lua: plain atomic commands (`INCR`, `SET NX`) or a `MULTI`/`EXEC` transaction from StackExchange.Redis (see `RedisUserRateLimiter`). The ticket lock's Lua scripts (`RedisTicketLockService`) predate this rule.
 - Caches of public reads are a decorator of the service interface, chosen at startup by a `Features:*` flag (see `Services/Caching/CachedEventService` and `AddEventService`): cache only DTOs that are the same for every caller (never drafts or private data), invalidate after a successful change (DEL the item, INCR a version that is part of the list keys), bound what isn't invalidated with a TTL, use plain commands (no scripts), and fail open on `RedisException`. Test it against `RedisFixture` with the inner service mocked (see `CachedEventServiceTests`).
 - EF can't translate an `OrderBy` over a projection into a record/class constructor: project to an anonymous type, order, `ToListAsync`, then map (see `VenueRepository.GetRowSummariesAsync`).
 
@@ -167,6 +169,7 @@ public sealed class EventService(IEventRepository eventRepository, ILogger<Event
 - Configure each entity in `AppDbContext.OnModelCreating` (keys, max lengths, indexes, relationships). Tables and columns are snake_case automatically (`UseSnakeCaseNamingConvention`).
 - Strings have explicit max lengths that match the DTO validation.
 - Enums are stored as strings (`HasConversion<string>()`) and exposed in JSON as snake_case strings: put `[JsonConverter(typeof(JsonStringEnumConverter<T>))]` on the enum and `[JsonStringEnumMemberName("snake_case")]` on each member (see `VenueSectionType`).
+- Row-level security: `bookings`, `booking_items` and `payments` only show the caller's rows (the API runs as the role `ticketing_app`, set by `Data/Security/RowLevelSecurityInterceptor`). A new table with a user's private data enables RLS and adds a policy in its migration (`Docs/rate-limit-e-rls.md`). A service that must touch every user's rows (like the payment webhook) calls `DbAccessContext.AsSystem()` only after authenticating the caller some other way, and before its first query. Public tables get no RLS.
 - Migrations: `dotnet tool restore`, then `dotnet ef migrations add <PascalCaseName> --output-dir Data/Migrations`, review the `Up` method, `dotnet ef database update`.
 
 ## DTOs
