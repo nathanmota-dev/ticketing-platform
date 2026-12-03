@@ -483,3 +483,12 @@ $RECYCLE.BIN/
 project-overview.html
 # Local settings with secrets (template: appsettings.json.template)
 appsettings.json
+
+# Terraform (infra/terraform): provider cache, state and real variable values. The lock file and
+# terraform.tfvars.example are committed.
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+crash.log
