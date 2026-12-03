@@ -18,6 +18,7 @@ using ticketing_platform.Services.Caching;
 using ticketing_platform.Services.Locking;
 using ticketing_platform.Services.Payments;
 using ticketing_platform.Services.RateLimiting;
+using ticketing_platform.Services.SeatChanges;
 using ticketing_platform.Services.Security;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -88,6 +89,10 @@ builder.Services.AddOptions<RateLimitSettings>()
     .ValidateOnStart();
 builder.Services.AddSingleton<IUserRateLimiter, RedisUserRateLimiter>();
 builder.Services.AddScoped<BookingHolds>();
+
+// Seat changes streamed by SSE; through the RabbitMQ fanout exchange when Features:RabbitMq is on, in memory otherwise.
+// See Docs/assentos-em-tempo-real.md.
+builder.Services.AddSeatChanges(builder.Configuration);
 
 // Events, with the public reads cached in Redis when Features:Cache is on. See Docs/deploy.md.
 builder.Services.AddEventService(builder.Configuration);

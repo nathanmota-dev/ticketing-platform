@@ -9,6 +9,12 @@ namespace ticketing_platform.Repositories;
 public sealed record ReserveCandidate(Guid TicketId, Guid EventId, Guid SectionId, Guid? SeatId, Guid BatchId);
 
 /// <summary>
+/// A ticket a booking let go of, with where it is, to announce the seat as free again. <c>SeatId</c> is null in
+/// general admission.
+/// </summary>
+public sealed record ReleasedTicket(Guid TicketId, Guid SectionId, Guid? SeatId);
+
+/// <summary>
 /// A ticket of a booking with its section and seat, for the response. The seat fields are null in general admission.
 /// </summary>
 public sealed record BookingItemDetail(
@@ -71,8 +77,11 @@ public interface IBookingRepository
     /// <summary>Marks the tickets the booking still holds as sold. Runs right away. Returns how many.</summary>
     Task<int> SellTicketsAsync(Guid bookingId, CancellationToken cancellationToken = default);
 
-    /// <summary>Puts the tickets the booking still holds (reserved) back on sale. Runs right away. Returns how many.</summary>
-    Task<int> ReleaseTicketsAsync(Guid bookingId, CancellationToken cancellationToken = default);
+    /// <summary>
+    /// Puts the tickets the booking still holds (reserved) back on sale. Runs right away. Returns the tickets it
+    /// released (none that someone else took after the hold ran out).
+    /// </summary>
+    Task<IReadOnlyList<ReleasedTicket>> ReleaseTicketsAsync(Guid bookingId, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Marks the user's pending bookings whose hold ran out at <paramref name="now"/> as expired and puts their tickets

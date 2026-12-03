@@ -10,8 +10,19 @@
     "Host": "localhost",
     "Port": 6379
   },
+  "RabbitMq": {
+    "Host": "localhost",
+    "Port": 5672,
+    "Username": "ticketing",
+    "Password": "change-me",
+    "VirtualHost": "/",
+    "UseTls": false,
+    "SeatChangeTtl": "00:00:30",
+    "SeatChangeQueueLimit": 10000
+  },
   "Features": {
-    "Cache": false
+    "Cache": false,
+    "RabbitMq": false
   },
   "EventCache": {
     "DetailsTtl": "00:05:00",

@@ -16,7 +16,9 @@ public interface IBookingService
     /// Creates a pending booking holding the requested tickets until 10 minutes from now: the seats by ticket id, and
     /// general admission tickets by quantity from the section's batch on sale. All or nothing: if any ticket isn't
     /// free, nothing is reserved. The seats are first locked in Redis (<see cref="Locking.ITicketLockService"/>), so a
-    /// user who loses the race for a seat is refused before the database; PostgreSQL still has the final say. Fails with <see cref="ErrorCode.EventNotFound"/>,
+    /// user who loses the race for a seat is refused before the database; PostgreSQL still has the final say. After the
+    /// commit, the seats are announced as taken to the clients watching the event
+    /// (<see cref="SeatChanges.ISeatChangePublisher"/>). Fails with <see cref="ErrorCode.EventNotFound"/>,
     /// <see cref="ErrorCode.InvalidEventStatus"/>, <see cref="ErrorCode.EventAlreadyStarted"/>,
     /// <see cref="ErrorCode.InvalidTickets"/> or <see cref="ErrorCode.TicketsUnavailable"/>.
     /// </summary>
@@ -24,8 +26,8 @@ public interface IBookingService
         CurrentUser caller, CreateBookingRequest request, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Cancels a pending booking and puts its tickets back on sale, after cancelling its pending payment at the
-    /// provider. A confirmed booking can't be cancelled (refunds come later). Fails with
+    /// Cancels a pending booking and puts its tickets back on sale (announcing the freed seats), after cancelling its
+    /// pending payment at the provider. A confirmed booking can't be cancelled (refunds come later). Fails with
     /// <see cref="ErrorCode.BookingNotFound"/>, <see cref="ErrorCode.BookingExpired"/>,
     /// <see cref="ErrorCode.InvalidBookingStatus"/>, <see cref="ErrorCode.PaymentInProgress"/> (the charge was already
     /// paid: the webhook confirms the booking) or <see cref="ErrorCode.PaymentProviderUnavailable"/>.

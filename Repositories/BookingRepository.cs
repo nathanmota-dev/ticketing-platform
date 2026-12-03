@@ -172,14 +172,17 @@ public sealed class BookingRepository(AppDbContext dbContext) : IBookingReposito
              """,
             cancellationToken);
 
-    public Task<int> ReleaseTicketsAsync(Guid bookingId, CancellationToken cancellationToken = default) =>
-        dbContext.Database.ExecuteSqlAsync(
-            $"""
-             UPDATE tickets
-             SET status = {Available}, booking_id = NULL, reserved_until = NULL
-             WHERE booking_id = {bookingId} AND status = {Reserved}
-             """,
-            cancellationToken);
+    public async Task<IReadOnlyList<ReleasedTicket>> ReleaseTicketsAsync(
+        Guid bookingId, CancellationToken cancellationToken = default) =>
+        await dbContext.Database
+            .SqlQuery<ReleasedTicket>(
+                $"""
+                 UPDATE tickets
+                 SET status = {Available}, booking_id = NULL, reserved_until = NULL
+                 WHERE booking_id = {bookingId} AND status = {Reserved}
+                 RETURNING id AS ticket_id, section_id, seat_id
+                 """)
+            .ToListAsync(cancellationToken);
 
     public async Task ExpireDueForUserAsync(Guid userId, DateTime now, CancellationToken cancellationToken = default)
     {

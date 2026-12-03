@@ -10,6 +10,7 @@ using ticketing_platform.Repositories;
 using ticketing_platform.Services;
 using ticketing_platform.Services.Locking;
 using ticketing_platform.Services.Payments;
+using ticketing_platform.Services.SeatChanges;
 using ticketing_platform.Services.Security;
 using TicketingPlatform.Tests.Common;
 
@@ -33,6 +34,7 @@ public class PaymentServiceTests : IDisposable
     private readonly Mock<IBookingRepository> _bookings = new();
     private readonly Mock<ITicketLockService> _ticketLock = new();
     private readonly Mock<IDbContextTransaction> _transaction = new();
+    private readonly Mock<ISeatChangePublisher> _seatChanges = new();
     private readonly TestMeterFactory _meterFactory = new();
     private readonly DbAccessContext _dbAccess = new();
     private readonly PaymentService _service;
@@ -43,6 +45,9 @@ public class PaymentServiceTests : IDisposable
         time.Setup(t => t.GetUtcNow()).Returns(Now);
 
         _bookings.Setup(b => b.BeginTransactionAsync(It.IsAny<CancellationToken>())).ReturnsAsync(_transaction.Object);
+        _bookings
+            .Setup(b => b.ReleaseTicketsAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
         _payments.Setup(p => p.TryInsertAsync(It.IsAny<Payment>(), It.IsAny<CancellationToken>())).ReturnsAsync(true);
         _payments.Setup(p => p.MarkSucceededAsync(It.IsAny<Guid>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>())).ReturnsAsync(true);
         _provider.Setup(p => p.Name).Returns("fake");
@@ -57,8 +62,8 @@ public class PaymentServiceTests : IDisposable
 
         var metrics = new TicketingMetrics(_meterFactory);
         var holds = new BookingHolds(
-            _bookings.Object, _payments.Object, _provider.Object, _ticketLock.Object, metrics,
-            NullLogger<BookingHolds>.Instance);
+            _bookings.Object, _payments.Object, _provider.Object, _ticketLock.Object, _seatChanges.Object,
+            metrics, NullLogger<BookingHolds>.Instance);
         _service = new PaymentService(
             _provider.Object, _payments.Object, _bookings.Object, holds, _dbAccess, time.Object, metrics,
             NullLogger<PaymentService>.Instance);

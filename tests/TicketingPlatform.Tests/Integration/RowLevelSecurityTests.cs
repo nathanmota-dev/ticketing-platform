@@ -27,6 +27,7 @@ public class RowLevelSecurityTests(PostgresFixture db) : IClassFixture<PostgresF
     private static readonly DateTime Now = new(2026, 12, 1, 12, 0, 0, DateTimeKind.Utc);
 
     private static readonly TicketingMetrics Metrics = new(new TestMeterFactory());
+    private readonly RecordingSeatChangePublisher _seatChanges = new();
 
     private readonly FakePaymentProvider _provider = new();
 
@@ -102,7 +103,7 @@ public class RowLevelSecurityTests(PostgresFixture db) : IClassFixture<PostgresF
 
     private BookingHolds Holds(AppDbContext context) =>
         new(new BookingRepository(context), new PaymentRepository(context), _provider,
-            new DatabaseOnlyLock(), Metrics, NullLogger<BookingHolds>.Instance);
+            new DatabaseOnlyLock(), _seatChanges, Metrics, NullLogger<BookingHolds>.Instance);
 
     private BookingService BookingService(AppDbContext context) =>
         new(
@@ -112,6 +113,7 @@ public class RowLevelSecurityTests(PostgresFixture db) : IClassFixture<PostgresF
             new TicketRepository(context),
             new DatabaseOnlyLock(),
             Holds(context),
+            _seatChanges,
             Options.Create(new BookingSettings()),
             Clock(),
             Metrics,
