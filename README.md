@@ -12,6 +12,7 @@ Plataforma de venda de ingressos para eventos, no estilo do Ticketmaster: busca 
 - OpenTelemetry + Grafana
 - xUnit com Testcontainers
 - RabbitMQ
+- nginx (borda local) e Terraform (Cloudflare)
 
 ## Arquitetura
 
@@ -74,6 +75,17 @@ stripe listen --events payment_intent.succeeded,payment_intent.payment_failed,pa
   --forward-to localhost:5158/api/payments/stripe/webhook
 ```
 
+### Borda local (CDN e load balancer)
+
+Um nginx na frente de 3 réplicas da API, no papel do CDN (TLS, cache e rate limit por IP) e do load balancer:
+
+```bash
+docker compose --profile edge up -d --build   # depois do `dotnet ef database update`
+infra/local/smoke-test.sh                     # TLS, balanceamento, cache, SSE, failover, escala e rate limit
+```
+
+A API pela borda fica em https://localhost:8443 (certificado autoassinado). O Terraform do Cloudflare fica em `infra/terraform/edge` e é validado sem conta com `infra/terraform/edge/check.sh`. Detalhes em [`Docs/borda.md`](Docs/borda.md).
+
 ## Funcionalidades
 
 ### Prontas
@@ -90,13 +102,13 @@ stripe listen --events payment_intent.succeeded,payment_intent.payment_failed,pa
 - **Assentos em tempo real:** quem está com o mapa aberto vê os assentos sendo pegos e soltos por SSE. Entre instâncias, a mudança passa por uma exchange *fanout* do RabbitMQ (uma fila por instância), ligada pela flag `Features:RabbitMq`; sem ela, vai em memória (ver [`Docs/assentos-em-tempo-real.md`](Docs/assentos-em-tempo-real.md)).
 - **Row-level security** no PostgreSQL: cada user só vê as próprias bookings e pagamentos.
 - **Observabilidade:** traces, métricas e logs com OpenTelemetry, no Grafana (Tempo, Loki e Prometheus).
-- **CI:** build, `dotnet format` e testes no GitHub Actions, e o mesmo no hook de pre-commit.
+- **Infra de borda:** CDN e load balancer simulados por um nginx na frente de N réplicas da API (TLS, cache das leituras públicas com o TTL que a API define, rate limit por IP e `least_conn` por causa do SSE), com smoke test. O IaC do Cloudflare (plano free) fica em Terraform, validado com `terraform test` (ver [`Docs/borda.md`](Docs/borda.md)).
+- **CI:** build, `dotnet format` e testes no GitHub Actions, e o mesmo no hook de pre-commit. O Terraform da borda passa por `fmt`, `validate` e `test` num job próprio.
 
 ### Próximas
 
 - Expiração do hold pelo RabbitMQ (TTL + dead-letter), avisando os assentos liberados.
 - Virtual waiting queue na abertura de vendas.
-- Infra de borda: load balancer e CDN.
 - Réplica de leitura do PostgreSQL (talvez).
 - Teste de carga com k6, com os números registrados aqui.
 - Deploy de demo no Heroku (ver [`Docs/deploy.md`](Docs/deploy.md)).

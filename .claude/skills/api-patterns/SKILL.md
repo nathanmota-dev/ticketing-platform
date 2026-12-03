@@ -74,6 +74,7 @@ Rules:
   - Keep `[Authorize]` on logged-in routes anyway, to make them explicit.
   - Read the caller with `SessionClaims.GetUserId(User)` / `GetSessionId(User)`.
   - Sensitive logged-in routes (reserve, joining the waiting queue) get `[UserRateLimit(RateLimitPolicies.X)]` (`Controllers/Filters/`), with the policy's limit in `RateLimitSettings`, and document `429` (`<c>TooManyRequests</c>`).
+- Public reads that are the same for every anonymous caller (event and venue reads) get `[EdgeCache(EdgeCacheAttribute.XSeconds)]` (`Controllers/Filters/`), so the CDN caches them for that TTL (`Docs/borda.md`). Never on anything that changes in real time (seat map, stream) or depends on the caller; a new cached path also goes in the cached location of `infra/local/nginx/nginx.conf` and in `local.public_reads` of `infra/terraform/edge/main.tf`.
 - The controller is the only layer that touches `HttpContext` (sign-in/out, IP, headers).
 
 ## Swagger documentation (required on every action)

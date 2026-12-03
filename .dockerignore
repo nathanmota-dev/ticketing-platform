@@ -1,0 +1,20 @@
+# Only what the API build needs goes to the Docker daemon.
+**/bin/
+**/obj/
+.git/
+.github/
+.claude/
+.vs/
+.idea/
+tests/
+Docs/
+infra/
+*.http
+project-overview.html
+docker-compose.yml
+Dockerfile
+.dockerignore
+
+# Local config, with secrets: the image gets its config from environment variables.
+appsettings.json
+appsettings.*.json

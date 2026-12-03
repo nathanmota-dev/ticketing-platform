@@ -1,0 +1,6 @@
+# Copy to terraform.tfvars (ignored by git) and fill in. The token goes in CLOUDFLARE_API_TOKEN, never here.
+zone_id         = "0123456789abcdef0123456789abcdef"
+api_hostname    = "api.example.com"
+origin_hostname = "example-1234.herokudns.com"
+
+# rate_limit_requests_per_period = 300

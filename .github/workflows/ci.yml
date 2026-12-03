@@ -1,5 +1,6 @@
 # Same checks as the pre-commit hook (.github/hooks/pre-commit): format, build and tests.
-# One job on purpose: restore and build dominate the time, so splitting would pay for them twice.
+# One .NET job on purpose: restore and build dominate the time, so splitting would pay for them twice. The edge
+# Terraform has its own job, as it shares nothing with the .NET build.
 name: CI
 
 on:
@@ -58,3 +59,35 @@ jobs:
       # The runner has Docker, so the Testcontainers tests ([DockerFact]) run here instead of being skipped.
       - name: Test
         run: dotnet test "$SOLUTION" --no-build --configuration Release --logger "console;verbosity=normal"
+
+  # The edge on Cloudflare (infra/terraform/edge), checked without an account: the tests mock the provider and
+  # only plan. Same checks as infra/terraform/edge/check.sh.
+  terraform:
+    name: Terraform (edge)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: infra/terraform/edge
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
+
+      - name: Format
+        run: terraform fmt -check -recursive -diff
+
+      - name: Init
+        run: terraform init -backend=false -input=false -lockfile=readonly
+
+      - name: Validate
+        run: terraform validate
+
+      - name: Test
+        run: terraform test

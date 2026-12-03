@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using ticketing_platform.Common;
+using ticketing_platform.Controllers.Filters;
 using ticketing_platform.DTOs;
 using ticketing_platform.Services;
 using ticketing_platform.Services.Security;
@@ -25,6 +26,7 @@ public sealed class EventsController(IEventService eventService) : ApiController
     /// <response code="400">Page or page size is out of range, or <c>to</c> isn't after <c>from</c> (<c>InvalidParameters</c>).</response>
     [HttpGet]
     [AllowAnonymous]
+    [EdgeCache(EdgeCacheAttribute.EventSeconds)]
     [ProducesResponseType<PagedResponse<EventSummaryResponse>>(StatusCodes.Status200OK)]
     [ProducesResponseType<ErrorResponse>(StatusCodes.Status400BadRequest)]
     public async Task<ActionResult<PagedResponse<EventSummaryResponse>>> List(
@@ -71,6 +73,7 @@ public sealed class EventsController(IEventService eventService) : ApiController
     /// <response code="404">No event with this id, or it's a draft the caller can't see (<c>EventNotFound</c>).</response>
     [HttpGet("{id:guid}")]
     [AllowAnonymous]
+    [EdgeCache(EdgeCacheAttribute.EventSeconds)]
     [ProducesResponseType<EventResponse>(StatusCodes.Status200OK)]
     [ProducesResponseType<ErrorResponse>(StatusCodes.Status404NotFound)]
     public async Task<ActionResult<EventResponse>> GetById(Guid id, CancellationToken cancellationToken)
