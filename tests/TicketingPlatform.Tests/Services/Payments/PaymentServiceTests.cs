@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using ticketing_platform.Common;
 using ticketing_platform.Common.Telemetry;
+using ticketing_platform.Data.Security;
 using ticketing_platform.Models;
 using ticketing_platform.Repositories;
 using ticketing_platform.Services;
@@ -33,6 +34,7 @@ public class PaymentServiceTests : IDisposable
     private readonly Mock<ITicketLockService> _ticketLock = new();
     private readonly Mock<IDbContextTransaction> _transaction = new();
     private readonly TestMeterFactory _meterFactory = new();
+    private readonly DbAccessContext _dbAccess = new();
     private readonly PaymentService _service;
 
     public PaymentServiceTests()
@@ -58,7 +60,7 @@ public class PaymentServiceTests : IDisposable
             _bookings.Object, _payments.Object, _provider.Object, _ticketLock.Object, metrics,
             NullLogger<BookingHolds>.Instance);
         _service = new PaymentService(
-            _provider.Object, _payments.Object, _bookings.Object, holds, time.Object, metrics,
+            _provider.Object, _payments.Object, _bookings.Object, holds, _dbAccess, time.Object, metrics,
             NullLogger<PaymentService>.Instance);
     }
 
@@ -342,7 +344,18 @@ public class PaymentServiceTests : IDisposable
         var result = await _service.HandleWebhookAsync("payload", "signature");
 
         Assert.Equal(ErrorCode.InvalidWebhookSignature, result.Error);
+        Assert.False(_dbAccess.IsSystem);
         _bookings.Verify(b => b.BeginTransactionAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Webhook_ActsAsSystem_OnlyAfterTheSignatureIsValid()
+    {
+        GivenWebhook(new PaymentEvent(PaymentEventType.Unknown, string.Empty, null, 0, string.Empty, null));
+
+        await _service.HandleWebhookAsync("payload", "signature");
+
+        Assert.True(_dbAccess.IsSystem);
     }
 
     [Fact]

@@ -9,6 +9,7 @@ using Microsoft.Extensions.Options;
 using ticketing_platform.Common;
 using ticketing_platform.Common.Telemetry;
 using ticketing_platform.Data;
+using ticketing_platform.Data.Security;
 using ticketing_platform.DTOs;
 using ticketing_platform.Models;
 using ticketing_platform.Repositories;
@@ -35,10 +36,21 @@ if (string.IsNullOrWhiteSpace(databaseSettings?.Host) ||
     throw new InvalidOperationException("Database settings are not configured.");
 }
 
-builder.Services.AddDbContext<AppDbContext>(options =>
+// Row-level security on bookings, booking_items and payments: every connection of a request runs as the app role with
+// the caller (RowLevelSecurityInterceptor). Not at design time, so `dotnet ef` migrates as the owner. See Docs/rate-limit-e-rls.md.
+builder.Services.AddScoped<DbAccessContext>();
+builder.Services.AddScoped<RowLevelSecurityInterceptor>();
+builder.Services.AddDbContext<AppDbContext>((services, options) =>
+{
     options
         .UseNpgsql(databaseSettings.ToConnectionString())
-        .UseSnakeCaseNamingConvention());
+        .UseSnakeCaseNamingConvention();
+
+    if (!EF.IsDesignTime)
+    {
+        options.AddInterceptors(services.GetRequiredService<RowLevelSecurityInterceptor>());
+    }
+});
 
 builder.Services.AddScoped<IUserRepository, UserRepository>();
 builder.Services.AddScoped<IRoleRepository, RoleRepository>();
@@ -172,6 +184,7 @@ if (app.Environment.IsDevelopment())
 app.UseHttpsRedirection();
 
 app.UseAuthentication();
+app.UseRowLevelSecurity();
 app.UseAuthorization();
 
 app.MapControllers();

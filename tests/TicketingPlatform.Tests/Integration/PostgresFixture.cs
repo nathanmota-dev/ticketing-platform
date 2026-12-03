@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Testcontainers.PostgreSql;
 using ticketing_platform.Data;
+using ticketing_platform.Data.Security;
 
 namespace TicketingPlatform.Tests.Integration;
 
@@ -12,12 +13,23 @@ public sealed class PostgresFixture : IAsyncLifetime
 {
     private readonly PostgreSqlContainer _container = new PostgreSqlBuilder("postgres:18").Build();
 
-    /// <summary>A new context, like one request gets. Concurrent "users" each need their own.</summary>
-    public AppDbContext CreateContext() =>
-        new(new DbContextOptionsBuilder<AppDbContext>()
+    /// <summary>
+    /// A new context, like one request gets. Concurrent "users" each need their own. It connects as the owner, which
+    /// skips row-level security; pass <paramref name="access"/> to run as the API does, under RLS.
+    /// </summary>
+    public AppDbContext CreateContext(DbAccessContext? access = null)
+    {
+        var options = new DbContextOptionsBuilder<AppDbContext>()
             .UseNpgsql(_container.GetConnectionString())
-            .UseSnakeCaseNamingConvention()
-            .Options);
+            .UseSnakeCaseNamingConvention();
+
+        if (access is not null)
+        {
+            options.AddInterceptors(new RowLevelSecurityInterceptor(access));
+        }
+
+        return new AppDbContext(options.Options);
+    }
 
     public async Task InitializeAsync()
     {

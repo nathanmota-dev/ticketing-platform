@@ -1,5 +1,6 @@
 using ticketing_platform.Common;
 using ticketing_platform.Common.Telemetry;
+using ticketing_platform.Data.Security;
 using ticketing_platform.DTOs;
 using ticketing_platform.Models;
 using ticketing_platform.Repositories;
@@ -16,6 +17,7 @@ public sealed class PaymentService(
     IPaymentRepository paymentRepository,
     IBookingRepository bookingRepository,
     BookingHolds holds,
+    DbAccessContext dbAccess,
     TimeProvider timeProvider,
     TicketingMetrics metrics,
     ILogger<PaymentService> logger) : IPaymentService
@@ -141,6 +143,9 @@ public sealed class PaymentService(
             logger.LogWarning("Webhook with an invalid signature refused");
             return ServiceResult.Failure(ErrorCode.InvalidWebhookSignature);
         }
+
+        // The provider acts for nobody, on any user's booking: past the signature check the webhook sees every row.
+        dbAccess.AsSystem();
 
         // Answering 200 to what isn't handled stops the provider from retrying.
         return paymentEvent.Type switch
