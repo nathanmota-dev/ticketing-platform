@@ -85,3 +85,7 @@ A arquitetura vai crescer aos poucos à medida que o projeto evolui.
 ## Observabilidade
 
 A API envia traces, métricas e logs com o **OpenTelemetry SDK**, por OTLP, para um **OTel Collector**. O Collector repassa tudo para Tempo, Loki e Prometheus, e o **Grafana** (http://localhost:3001) consulta os três. Em desenvolvimento, tudo roda no container `otel-lgtm` do `docker-compose.yml`. Arquitetura, portas e consultas de exemplo em [`Docs/observabilidade.md`](Docs/observabilidade.md).
+
+## Deploy
+
+O deploy de demo roda no Heroku com 1 dyno, Neon e Upstash, com cache, RabbitMQ e waiting queue desligados por feature flag. A arquitetura completa sai do mesmo Terraform, com outro perfil. Perfis, flags e decisões em [`Docs/deploy.md`](Docs/deploy.md).
