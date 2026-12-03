@@ -38,13 +38,13 @@ Booleanos no config (`Features:*`, classe `FeatureSettings`), lidos no `Program.
 
 A fila só protege o PostgreSQL quando o número de compradores simultâneos passa do N. Num deploy de portfólio isso não acontece, então ela pode ficar desligada. Ligada, ela é **fail-open** como o ticket lock: com o Redis fora do ar, a compra segue para o banco, que continua decidindo pelo update condicional.
 
-Com as três flags desligadas, o Redis no `demo` atende só o ticket lock, que também é fail-open.
+Com as três flags desligadas, o Redis no `demo` atende só o ticket lock e o rate limit por user, os dois fail-open.
 
 ## Decisões
 
 ### Neon, e não Supabase
 
-O free tier do Supabase pausa o projeto depois de cerca de uma semana sem uso, e a demo precisa ficar no ar. O Neon desliga o compute depois de alguns minutos parado, mas acorda sozinho na primeira query. Use a connection string *pooled* na API e a direta para rodar as migrations.
+O free tier do Supabase pausa o projeto depois de cerca de uma semana sem uso, e a demo precisa ficar no ar. O Neon desliga o compute depois de alguns minutos parado, mas acorda sozinho na primeira query. Por enquanto, use a connection string **direta** na API e nas migrations, e não a *pooled* (ver o cuidado do RLS abaixo).
 
 ### Um Terraform, dois perfis
 
@@ -55,11 +55,14 @@ Os dois ambientes saem do mesmo código, e só mudam os planos, o número de dyn
 - **Os créditos do Heroku têm data de validade:** confira antes de contar com eles por mais de um ano.
 - **O health check não consulta o banco.** Um monitor de uptime pingando um endpoint que consulta o banco mantém o Neon sempre acordado e consome as horas do free tier.
 - **Dyno Basic, não Eco.** O Eco dorme depois de 30 min sem tráfego.
+- **RLS e a connection string *pooled* do Neon.** A *pooled* passa por um PgBouncer em *transaction pooling*. A API aplica o role `ticketing_app` e o user do request como configurações de sessão (ver [`rate-limit-e-rls.md`](rate-limit-e-rls.md#custos-e-limites)), e com esse PgBouncer a query seguinte pode cair em outra conexão do servidor, sem o role ou com o user de outro request. Até o interceptor aplicar o contexto por transação (`set_config(..., true)`), a API usa a connection string direta. Com 1 dyno, o pool do próprio Npgsql basta.
+- **O role `ticketing_app`.** A migration `EnableRowLevelSecurity` cria esse role (`NOLOGIN`) e o concede ao user das migrations. No Neon, o user padrão tem `CREATEROLE` (é membro de `neon_superuser`), então a migration roda sem passo manual. Sem a migration aplicada, a API não abre conexão, porque o role não existe.
 
 ## Pendências
 
 - [x] Flag `Features:Cache`, com o cache de eventos.
 - [ ] Flags `Features:RabbitMq` e `Features:WaitingQueue`, junto com as features.
+- [ ] Aplicar o contexto do RLS por transação, para a API poder usar a connection string *pooled* do Neon e o PgBouncer do `scale`.
 - [ ] Terraform com os perfis `demo` e `scale`.
 - [ ] Deploy do `demo` no Heroku com Neon e Upstash.
 - [ ] Subir o `scale` por algumas horas, rodar o k6 e registrar os números no README.
