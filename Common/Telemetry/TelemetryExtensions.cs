@@ -4,6 +4,7 @@ using OpenTelemetry.Logs;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
+using ticketing_platform.Services.HoldExpiry;
 using ticketing_platform.Services.SeatChanges;
 
 namespace ticketing_platform.Common.Telemetry;
@@ -35,8 +36,9 @@ public static class TelemetryExtensions
                 // One span per Redis command (the ticket lock scripts), using the IConnectionMultiplexer from DI.
                 .AddRedisInstrumentation()
                 // RabbitMQ.Client's own spans (publish and receive), with the trace context carried in the message
-                // headers. The forwarder's span links the publish to the request that made the seat change.
+                // headers. The forwarders' spans link the publish to the request that made the seat change or the reserve.
                 .AddSource(SeatChangeForwarder.ActivitySourceName)
+                .AddSource(HoldExpiryForwarder.ActivitySourceName)
                 .AddSource("RabbitMQ.Client.*"))
             .WithMetrics(metrics => metrics
                 .AddAspNetCoreInstrumentation()

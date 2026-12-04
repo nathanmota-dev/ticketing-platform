@@ -11,6 +11,7 @@ using ticketing_platform.DTOs;
 using ticketing_platform.Models;
 using ticketing_platform.Repositories;
 using ticketing_platform.Services;
+using ticketing_platform.Services.HoldExpiry;
 using ticketing_platform.Services.Locking;
 using ticketing_platform.Services.Payments;
 using ticketing_platform.Services.SeatChanges;
@@ -123,6 +124,7 @@ public class BookingConcurrencyTests(PostgresFixture db, RedisFixture redis)
             ticketLock ?? new DatabaseOnlyLock(),
             Holds(context, ticketLock),
             _seatChanges,
+            new NoOpHoldExpiryScheduler(),
             new DisabledWaitingQueue(),
             Options.Create(new BookingSettings()),
             Clock(),

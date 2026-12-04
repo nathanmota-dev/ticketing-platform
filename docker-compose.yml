@@ -32,9 +32,11 @@ services:
       timeout: 5s
       retries: 10
 
-  # Seat changes (Features:RabbitMq): a fanout exchange "seat-changes" with one queue per API instance, streamed to the
-  # clients by SSE. Management UI at http://localhost:15672 (ticketing / ticketing) to see the exchange, the queues and
-  # their message rates. No volume: each queue lives as long as its instance. See Docs/assentos-em-tempo-real.md.
+  # Features:RabbitMq. Seat changes: a fanout exchange "seat-changes" with one queue per API instance, streamed to the
+  # clients by SSE (Docs/assentos-em-tempo-real.md). Hold expiry: a waiting queue "hold-expiry.wait.<N>s" whose messages
+  # expire into the "hold-expiry" exchange and queue (Docs/expiracao-do-hold.md). Management UI at
+  # http://localhost:15672 (ticketing / ticketing) to see the exchanges, the queues and their message rates. No volume:
+  # the hold expiries waiting when the container is recreated are lost, and those bookings expire lazily.
   rabbitmq:
     image: rabbitmq:4-management
     container_name: ticketing-rabbitmq

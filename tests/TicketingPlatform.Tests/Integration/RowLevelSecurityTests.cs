@@ -10,6 +10,7 @@ using ticketing_platform.DTOs;
 using ticketing_platform.Models;
 using ticketing_platform.Repositories;
 using ticketing_platform.Services;
+using ticketing_platform.Services.HoldExpiry;
 using ticketing_platform.Services.Locking;
 using ticketing_platform.Services.Payments;
 using ticketing_platform.Services.Security;
@@ -115,6 +116,7 @@ public class RowLevelSecurityTests(PostgresFixture db) : IClassFixture<PostgresF
             new DatabaseOnlyLock(),
             Holds(context),
             _seatChanges,
+            new NoOpHoldExpiryScheduler(),
             new DisabledWaitingQueue(),
             Options.Create(new BookingSettings()),
             Clock(),
@@ -284,6 +286,43 @@ public class RowLevelSecurityTests(PostgresFixture db) : IClassFixture<PostgresF
             $"UPDATE bookings SET status = 'Cancelled' WHERE id = {purchase.BookingId}");
 
         Assert.Equal(0, changed);
+    }
+
+    // ---- Hold expiry ----
+
+    [DockerFact]
+    public async Task HoldExpiryHandler_ExpiresTheBookingOfAnyUser_AsSystem()
+    {
+        var scenario = await SeedAsync();
+        Guid bookingId;
+        await using (var context = db.CreateContext(As(scenario.Buyer)))
+        {
+            var reserved = await BookingService(context).ReserveAsync(scenario.Buyer, new CreateBookingRequest
+            {
+                EventId = scenario.EventId,
+                GeneralAdmission = [new GeneralAdmissionItem { SectionId = scenario.PistaId, Quantity = 2 }]
+            });
+            Assert.True(reserved.IsSuccess, reserved.Error?.ToString());
+            bookingId = reserved.Data!.Id;
+        }
+
+        // The consumer's scope starts empty, like an anonymous request; the handler switches it to system.
+        var access = new DbAccessContext();
+        var afterTheHold = new Mock<TimeProvider>();
+        afterTheHold.Setup(t => t.GetUtcNow()).Returns(new DateTimeOffset(Now.AddMinutes(11)));
+        HoldExpiryOutcome outcome;
+        await using (var context = db.CreateContext(access))
+        {
+            var handler = new HoldExpiryHandler(
+                access, new BookingRepository(context), Holds(context), afterTheHold.Object, Metrics,
+                NullLogger<HoldExpiryHandler>.Instance);
+            outcome = await handler.HandleAsync(bookingId, CancellationToken.None);
+        }
+
+        Assert.Equal(HoldExpiryOutcome.Expired, outcome);
+        await using var owner = db.CreateContext();
+        Assert.Equal(BookingStatus.Expired, (await owner.Bookings.SingleAsync(b => b.Id == bookingId)).Status);
+        Assert.Equal(0, await owner.Tickets.CountAsync(t => t.BookingId == bookingId));
     }
 
     /// <summary>The Redis lock answering as if Redis were down: the database alone decides.</summary>
