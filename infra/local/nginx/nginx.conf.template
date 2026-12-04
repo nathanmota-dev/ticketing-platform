@@ -49,8 +49,10 @@ http {
     # ---- Rate limit by IP (Cloudflare rate limiting rule in production) ----
 
     # One rule for the whole API, like the single rule of Cloudflare's free plan: 300 requests per 10 s per IP.
-    # The per-user limit on sensitive routes is the API's (Docs/rate-limit-e-rls.md).
-    limit_req_zone $binary_remote_addr zone=per_ip:10m rate=30r/s;
+    # The per-user limit on sensitive routes is the API's (Docs/rate-limit-e-rls.md). The rate and the burst come from
+    # EDGE_RATE_LIMIT and EDGE_RATE_LIMIT_BURST (30r/s and 60): the load test (infra/load) raises them, as all of its
+    # virtual users come from one IP.
+    limit_req_zone $binary_remote_addr zone=per_ip:10m rate=${EDGE_RATE_LIMIT};
 
     server {
         listen 80;
@@ -69,7 +71,7 @@ http {
 
         client_max_body_size 1m;
 
-        limit_req zone=per_ip burst=60 nodelay;
+        limit_req zone=per_ip burst=${EDGE_RATE_LIMIT_BURST} nodelay;
         limit_req_status 429;
         error_page 429 @too_many_requests;
 

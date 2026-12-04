@@ -200,7 +200,7 @@ section "8. Failover"
 STOPPED_REPLICA="$PROJECT-api-1"
 docker stop -t 5 "$STOPPED_REPLICA" >/dev/null
 # Right after the stop, nginx still has the dead replica: the request that hits it is retried on another instance.
-# At most one may get a 502, if nginx refreshes the DNS while that retry runs (see the resolver comment in nginx.conf).
+# At most one may get a 502, if nginx refreshes the DNS while that retry runs (see the resolver comment in nginx.conf.template).
 codes="$(for _ in $(seq 20); do edge -o /dev/null -w '%{http_code}\n' "$EDGE/api/events/$event_id/tickets"; done)"
 ok="$(grep -c '^200$' <<<"$codes")"
 check "right after a replica goes down, GETs keep working ($ok/20 200, at most 1 lost in the DNS refresh)" \
