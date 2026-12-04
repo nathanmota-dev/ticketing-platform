@@ -163,6 +163,19 @@ public class CachedEventServiceTests(RedisFixture redis) : IClassFixture<RedisFi
         Assert.Equal(1, unavailable.GetMeasurementSnapshot().Sum(m => m.Value));
     }
 
+    [Fact]
+    public async Task GetById_FallsBackToTheDatabase_WhenRedisTimesOut()
+    {
+        var ev = NewEvent();
+        InnerGetReturns(ev);
+        using var unavailable = new MetricCollector<long>(_meterFactory, TicketingMetrics.MeterName, "ticketing.event_cache.unavailable");
+
+        var result = await CreateService(TimingOutRedis.Create()).GetByIdAsync(ev.Id, caller: null);
+
+        Assert.Equal(ev.Id, result.Data!.Id);
+        Assert.Equal(1, unavailable.GetMeasurementSnapshot().Sum(m => m.Value));
+    }
+
     // ---- List ----
 
     [DockerFact]
@@ -225,6 +238,18 @@ public class CachedEventServiceTests(RedisFixture redis) : IClassFixture<RedisFi
         await using var down = await ConnectToDeadRedisAsync();
 
         var result = await CreateService(down).ListAsync(new EventQuery());
+
+        Assert.Same(page, result.Data);
+    }
+
+    [Fact]
+    public async Task List_FallsBackToTheDatabase_WhenRedisTimesOut()
+    {
+        var page = PageOf(NewEvent());
+        _inner.Setup(s => s.ListAsync(It.IsAny<EventQuery>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(ServiceResult<PagedResponse<EventSummaryResponse>>.Success(page));
+
+        var result = await CreateService(TimingOutRedis.Create()).ListAsync(new EventQuery());
 
         Assert.Same(page, result.Data);
     }
@@ -317,6 +342,17 @@ public class CachedEventServiceTests(RedisFixture redis) : IClassFixture<RedisFi
         Assert.True(result.IsSuccess);
         var call = Assert.Single(unavailable.GetMeasurementSnapshot());
         Assert.Equal("invalidate", call.Tags["kind"]);
+    }
+
+    [Fact]
+    public async Task Change_StillSucceeds_WhenRedisTimesOut()
+    {
+        var id = Guid.NewGuid();
+        InnerChangeReturns("cancel", id, error: null);
+
+        var result = await CreateService(TimingOutRedis.Create()).CancelAsync(id, Organizer);
+
+        Assert.True(result.IsSuccess);
     }
 
     // ---- Pass-through ----

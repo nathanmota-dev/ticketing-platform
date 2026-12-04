@@ -1,11 +1,11 @@
 # The edge of the API on Cloudflare's free plan: proxied DNS (TLS and CDN), cache rules and one rate limit rule by IP.
 # Load balancing stays with Heroku's router (Cloudflare Load Balancing is paid). Mirrored locally by
-# infra/local/nginx/nginx.conf. See Docs/borda.md.
+# infra/local/nginx/nginx.conf.template. See Docs/borda.md.
 
 locals {
   # Reads that are the same for every anonymous caller: event list and details, venue list and details (the seat
   # layout). Never the seat map (/tickets, changes in real time) nor /api/events/mine. The free plan has no regex
-  # (`matches`), hence the starts_with/contains. Same paths as the cached location in nginx.conf.
+  # (`matches`), hence the starts_with/contains. Same paths as the cached location in nginx.conf.template.
   public_reads = join(" ", [
     "(http.request.uri.path in {\"/api/events\" \"/api/venues\"}",
     "or (starts_with(http.request.uri.path, \"/api/events/\") and not http.request.uri.path contains \"/tickets\" and http.request.uri.path ne \"/api/events/mine\")",

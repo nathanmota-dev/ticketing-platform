@@ -67,7 +67,7 @@ public sealed class RedisTicketLockService(
             metrics.TicketLockConflict();
             return TicketLockResult.Taken;
         }
-        catch (RedisException ex)
+        catch (Exception ex) when (ex is RedisException or RedisTimeoutException)
         {
             metrics.TicketLockUnavailable();
             logger.LogWarning(ex, "Ticket lock unavailable for booking {BookingId}; the database alone decides", booking.BookingId);
@@ -86,7 +86,7 @@ public sealed class RedisTicketLockService(
         {
             await redis.GetDatabase().ScriptEvaluateAsync(ReleaseScript, Keys(ticketIds), [booking.ToString()]);
         }
-        catch (RedisException ex)
+        catch (Exception ex) when (ex is RedisException or RedisTimeoutException)
         {
             metrics.TicketLockUnavailable();
             logger.LogWarning(ex, "Couldn't release the ticket lock of booking {BookingId}; its TTL will", booking.BookingId);

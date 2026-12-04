@@ -11,11 +11,11 @@ Na frente da API ficam o CDN (TLS, cache das leituras públicas e rate limit por
 
 ## Produção e local, lado a lado
 
-| Papel | Produção (Cloudflare + Heroku) | Local (nginx, `infra/local/nginx/nginx.conf`) |
+| Papel | Produção (Cloudflare + Heroku) | Local (nginx, `infra/local/nginx/nginx.conf.template`) |
 |---|---|---|
 | TLS | Universal SSL do Cloudflare, `always_use_https`, TLS ≥ 1.2, `ssl = full` até o Heroku | Certificado autoassinado (serviço `edge-cert`); `:8080` → 301 → `:8443` |
 | Cache (CDN) | Cache rule com `edge_ttl = respect_origin` nas leituras públicas | `proxy_cache` respeitando o `s-maxage`, nas mesmas rotas |
-| Rate limit por IP | 1 regra: 300 requests a cada 10 s por IP, bloqueio de 10 s | `limit_req` a 30 r/s com burst de 60; `429` com corpo JSON e `Retry-After` |
+| Rate limit por IP | 1 regra: 300 requests a cada 10 s por IP, bloqueio de 10 s | `limit_req` a 30 r/s com burst de 60 (`EDGE_RATE_LIMIT`, `EDGE_RATE_LIMIT_BURST`); `429` com corpo JSON e `Retry-After` |
 | Load balancer | Router do Heroku, N dynos | `upstream` com `least_conn` e `resolve` (DNS do Docker) |
 | IP do cliente | O router acrescenta no `X-Forwarded-For` | O nginx sobrescreve o `X-Forwarded-For` com o IP que ele viu |
 
@@ -50,7 +50,7 @@ Nos dois casos, a API lê o `X-Forwarded-For` e o `X-Forwarded-Proto` com `ASPNE
 
 ## Rate limit por IP
 
-- **Uma regra só, para a API inteira:** 300 requests a cada 10 s por IP. O plano free do Cloudflare permite uma regra, contada por IP, com período e bloqueio de 10 s. O nginx local usa a mesma taxa (30 r/s, burst 60).
+- **Uma regra só, para a API inteira:** 300 requests a cada 10 s por IP. O plano free do Cloudflare permite uma regra, contada por IP, com período e bloqueio de 10 s. O nginx local usa a mesma taxa (30 r/s, burst 60). A taxa e o burst vêm das variáveis `EDGE_RATE_LIMIT` e `EDGE_RATE_LIMIT_BURST`, que o entrypoint da imagem do nginx aplica no `nginx.conf.template`. O teste de carga as aumenta, porque todos os usuários virtuais dele saem do mesmo IP.
 - **O limite por user continua na API** (`[UserRateLimit]`, no Redis; ver [`rate-limit-e-rls.md`](rate-limit-e-rls.md)). O por IP barra o volume. O por user barra o abuso de quem está logado, mesmo trocando de IP.
 - **Resposta:** o nginx responde `429` com `Retry-After: 1` e o mesmo corpo do `ErrorResponse` da API (`{"code":"TooManyRequests",...}`). No Cloudflare free, o bloqueio devolve a página padrão do Cloudflare (`429`), porque a resposta customizada é de plano pago.
 
@@ -66,7 +66,7 @@ docker compose --profile edge down            # derruba tudo (os volumes ficam)
 
 - A API pela borda fica em https://localhost:8443/api/... (certificado autoassinado: `curl -k`). O header `X-Upstream` mostra qual réplica respondeu, e o `X-Cache-Status` mostra o resultado do cache (`MISS`, `HIT`, `BYPASS`).
 - Mais réplicas: `docker compose --profile edge up -d --scale api=5`.
-- A config do nginx vai na imagem (`infra/local/nginx/Dockerfile`), e não num bind mount, porque o Docker Desktop nem sempre monta a pasta do projeto. Depois de mudar o `nginx.conf`: `docker compose --profile edge up -d --build nginx`.
+- A config do nginx vai na imagem (`infra/local/nginx/Dockerfile`), e não num bind mount, porque o Docker Desktop nem sempre monta a pasta do projeto. Depois de mudar o `nginx.conf.template`: `docker compose --profile edge up -d --build nginx`.
 - As réplicas rodam como `Production`, sem Swagger e sem o arquivo de config local: tudo vem de variáveis de ambiente no `docker-compose.yml`. As chaves do Stripe são placeholders, e o checkout não é testado pela borda. Para testar, exporte `STRIPE_PUBLISHABLE_KEY`, `STRIPE_SECRET_KEY` e `STRIPE_WEBHOOK_SECRET`.
 - No Grafana (http://localhost:3001), os traces das réplicas aparecem com `host.name` diferente. Na UI do RabbitMQ, aparecem 3 filas `seat-changes.*`.
 
@@ -122,4 +122,5 @@ Cuidados:
 ## Pendências
 
 - [ ] **IP real atrás do Cloudflare:** com o Cloudflare na frente do Heroku, o router acrescenta o IP do Cloudflare no `X-Forwarded-For`, e a API (que lê a última entrada) grava esse IP na sessão. O IP do cliente vem no `CF-Connecting-IP`. Isso só importa se a borda for aplicada um dia. Sem Cloudflare (o `demo`), a última entrada já é o cliente.
-- [ ] Teste de carga com k6 pela borda local, comparando com e sem cache.
+- [x] Teste de carga com k6 pela borda local, comparando com e sem cache (ver [`teste-de-carga.md`](teste-de-carga.md)).
+- [ ] **Query string fora da chave do cache:** cada query string diferente é uma chave nova. Com query strings inventadas, a zona de chaves do nginx (10 MB) enche, e ele responde `500` nas rotas cacheadas. O teste de carga achou isso. A saída é montar a chave só com os parâmetros conhecidos.

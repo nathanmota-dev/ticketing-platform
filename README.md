@@ -13,6 +13,7 @@ Plataforma de venda de ingressos para eventos, no estilo do Ticketmaster: busca 
 - xUnit com Testcontainers
 - RabbitMQ
 - nginx (borda local) e Terraform (Cloudflare)
+- k6 (teste de carga)
 
 ## Arquitetura
 
@@ -83,6 +84,16 @@ infra/local/smoke-test.sh                     # TLS, balanceamento, cache, SSE, 
 
 A API pela borda fica em https://localhost:8443 (certificado autoassinado). O Terraform do Cloudflare fica em `infra/terraform/edge` e é validado sem conta com `infra/terraform/edge/check.sh`. Detalhes em [`Docs/borda.md`](Docs/borda.md).
 
+### Teste de carga
+
+Com a borda local no ar, o k6 roda num container e mede a leitura, a abertura de vendas e os compradores ao mesmo tempo (~12 min):
+
+```bash
+infra/load/run.sh                # ou só alguns cenários: infra/load/run.sh reads rush buyers
+```
+
+Os números estão em [Resultados do teste de carga](#resultados-do-teste-de-carga).
+
 ## Funcionalidades
 
 ### Prontas
@@ -102,9 +113,46 @@ A API pela borda fica em https://localhost:8443 (certificado autoassinado). O Te
 - **Row-level security** no PostgreSQL: cada user só vê as próprias bookings e pagamentos.
 - **Observabilidade:** traces, métricas e logs com OpenTelemetry, no Grafana (Tempo, Loki e Prometheus).
 - **Infra de borda:** CDN e load balancer simulados por um nginx na frente de N réplicas da API (TLS, cache das leituras públicas com o TTL que a API define, rate limit por IP e `least_conn` por causa do SSE), com smoke test. O IaC do Cloudflare (plano free) fica em Terraform, validado com `terraform test` (ver [`Docs/borda.md`](Docs/borda.md)).
+- **Teste de carga com k6:** leitura com e sem cache, abertura de vendas e compradores ao mesmo tempo, pela borda local (ver [`Docs/teste-de-carga.md`](Docs/teste-de-carga.md)).
 - **CI:** build, `dotnet format` e testes no GitHub Actions, e o mesmo no hook de pre-commit. O Terraform da borda passa por `fmt`, `validate` e `test` num job próprio.
 
-### Próximas
+## Resultados do teste de carga
 
-- Teste de carga com k6, com os números registrados aqui.
-- Deploy de demo no Heroku (ver [`Docs/deploy.md`](Docs/deploy.md)).
+Medido com k6 na borda local: nginx na frente de 3 réplicas da API, com PostgreSQL, Redis e RabbitMQ, tudo numa máquina só (Ryzen 5 7500F, Docker Desktop com 12 vCPUs e 7,4 GiB, dividindo a CPU com o próprio k6). Valem as proporções entre as configurações, e não o número exato. O método e a CPU de cada container estão em [`Docs/teste-de-carga.md`](Docs/teste-de-carga.md).
+
+**Leitura** (200 usuários anônimos sem pausa, listagem e página do evento, 60 s):
+
+| Configuração | Req/s | p95 (página do evento / listagem) | Falhas |
+|---|---:|---|---:|
+| Com o cache da borda (CDN) | **40.630** | 12,5 / 12,6 ms | 0% |
+| Sem a borda, com o cache no Redis | 4.658 | 139 / 161 ms | 0% |
+| Sem cache (PostgreSQL) | 693 | 544 / 959 ms | 0% |
+
+**Abertura de vendas** (1.000 usuários logados atrás de 500 assentos, 2 por pessoa, no mesmo instante):
+
+| Medida | Valor |
+|---|---|
+| Evento esgotado | 500 assentos em 250 bookings, 9,6 s entre a primeira e a última reserva |
+| Assentos vendidos duas vezes | **0** (conferido no PostgreSQL) |
+| Erros | 0 (e 3.827 respostas `409` de quem perdeu a disputa) |
+| Reserva: mediana / p95 | 403 ms / 2,2 s |
+| Mapa de assentos: mediana / p95 | 1,5 s / 2,8 s. É o gargalo, e não tem cache, de propósito |
+
+**Compradores ao mesmo tempo** (reserva, leitura e cancelamento em loop, sem pausa, 30 s por nível):
+
+| Compradores | Compras/s | Reserva: p95 | Falhas |
+|---:|---:|---:|---:|
+| 25 | 124 | 178 ms | 0% |
+| 50 | **158** | 281 ms | 0% |
+| 100 | 154 | 527 ms | 0% |
+| 200 | 139 | 816 ms | 0% |
+| 400 | 108 | 1.544 ms | 0% |
+
+O que os números mostram:
+
+- **O CDN é o que segura o pico de leitura:** 59 vezes a vazão sem cache, com a API parada. O cache no Redis tira o PostgreSQL do caminho, e aí o limite passa a ser a CPU da API.
+- **A corrida pelos assentos não vendeu nada duas vezes.** O gargalo dela é o mapa de assentos, e não o banco.
+- **O PostgreSQL chega ao teto com uns 50 compradores sem pausa** (~158 compras/s). Acima disso, a latência sobe, mas ninguém recebe erro. O `MaxActiveBuyers` padrão da fila virtual (100) conta pessoas de verdade, que levam segundos entre um clique e outro, então fica seguro.
+- **O teste achou dois bugs, já corrigidos:**
+  - O pool de conexões das 3 réplicas (3 × 100) estourava o `max_connections` do PostgreSQL (100) e gerava `500` sob carga. Agora o pool é configurável (`Database:MaxPoolSize`), com 30 por réplica na borda local.
+  - Um timeout do Redis virava `500` no cache de eventos e no ticket lock, em vez de cair no banco.
