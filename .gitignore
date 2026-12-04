@@ -492,3 +492,6 @@ appsettings.json
 *.tfvars
 !*.tfvars.example
 crash.log
+
+# Load test (infra/load): the seed of the last run and the raw k6 summaries.
+infra/load/.data/
