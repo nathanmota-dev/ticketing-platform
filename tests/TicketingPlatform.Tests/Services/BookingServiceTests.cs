@@ -9,6 +9,7 @@ using ticketing_platform.DTOs;
 using ticketing_platform.Models;
 using ticketing_platform.Repositories;
 using ticketing_platform.Services;
+using ticketing_platform.Services.HoldExpiry;
 using ticketing_platform.Services.Locking;
 using ticketing_platform.Services.Payments;
 using ticketing_platform.Services.SeatChanges;
@@ -38,6 +39,7 @@ public class BookingServiceTests : IDisposable
     private readonly Mock<IPaymentProvider> _provider = new();
     private readonly Mock<IDbContextTransaction> _transaction = new();
     private readonly Mock<ISeatChangePublisher> _seatChanges = new();
+    private readonly Mock<IHoldExpiryScheduler> _holdExpiry = new();
     private readonly Mock<IWaitingQueue> _waitingQueue = new();
     private readonly TestMeterFactory _meterFactory = new();
     private readonly BookingService _service;
@@ -99,7 +101,7 @@ public class BookingServiceTests : IDisposable
             metrics, NullLogger<BookingHolds>.Instance);
         _service = new BookingService(
             _bookings.Object, _events.Object, _venues.Object, _tickets.Object, _ticketLock.Object, holds,
-            _seatChanges.Object, _waitingQueue.Object, Options.Create(new BookingSettings()), time.Object, metrics,
+            _seatChanges.Object, _holdExpiry.Object, _waitingQueue.Object, Options.Create(new BookingSettings()), time.Object, metrics,
             NullLogger<BookingService>.Instance);
     }
 
@@ -616,6 +618,52 @@ public class BookingServiceTests : IDisposable
 
         Assert.Equal(ErrorCode.PaymentInProgress, result.Error);
         _seatChanges.Verify(p => p.Publish(It.IsAny<SeatChange>()), Times.Never);
+    }
+
+    // ---- Hold expiry ----
+
+    [Fact]
+    public async Task Reserve_SchedulesTheHoldExpiry_AfterTheCommit()
+    {
+        var ev = GivenEvent();
+        GivenGeneralAdmissionHeld(2);
+        Booking? added = null;
+        _bookings.Setup(b => b.Add(It.IsAny<Booking>())).Callback<Booking>(b => added = b);
+        var committed = false;
+        _transaction.Setup(t => t.CommitAsync(It.IsAny<CancellationToken>())).Callback(() => committed = true);
+        _holdExpiry.Setup(s => s.Schedule(It.IsAny<Guid>())).Callback(() => Assert.True(committed));
+
+        var result = await _service.ReserveAsync(Buyer, Request(ev, null, Pista(2)));
+
+        Assert.True(result.IsSuccess);
+        _holdExpiry.Verify(s => s.Schedule(added!.Id), Times.Once);
+    }
+
+    [Fact]
+    public async Task Reserve_SchedulesNothing_WhenASeatIsTaken()
+    {
+        var ev = GivenEvent();
+        var seats = new[] { GivenSeatTicket(ev), GivenSeatTicket(ev) };
+        GivenCandidates(seats);
+        GivenSeatsHeld(1);
+
+        var result = await _service.ReserveAsync(Buyer, Request(ev, seats.Select(s => s.TicketId)));
+
+        Assert.Equal(ErrorCode.TicketsUnavailable, result.Error);
+        _holdExpiry.Verify(s => s.Schedule(It.IsAny<Guid>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Reserve_SchedulesNothing_ForInvalidTickets()
+    {
+        var ev = GivenEvent();
+        var seat = GivenSeatTicket(ev, batchId: _batch2);
+        GivenCandidates(seat);
+
+        var result = await _service.ReserveAsync(Buyer, Request(ev, [seat.TicketId]));
+
+        Assert.Equal(ErrorCode.InvalidTickets, result.Error);
+        _holdExpiry.Verify(s => s.Schedule(It.IsAny<Guid>()), Times.Never);
     }
 
     // ---- Cancel ----

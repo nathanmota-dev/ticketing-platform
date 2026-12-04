@@ -38,6 +38,10 @@ public sealed class TicketingMetrics
     private readonly Counter<long> _waitingQueueAdmitted;
     private readonly Counter<long> _waitingQueuePassRequired;
     private readonly Counter<long> _waitingQueueUnavailable;
+    private readonly Counter<long> _holdExpiryScheduled;
+    private readonly Counter<long> _holdExpiryDropped;
+    private readonly Counter<long> _holdExpiryProcessed;
+    private readonly Histogram<double> _holdExpiryLag;
 
     public TicketingMetrics(IMeterFactory meterFactory)
     {
@@ -107,6 +111,18 @@ public sealed class TicketingMetrics
         _waitingQueueUnavailable = meter.CreateCounter<long>(
             "ticketing.waiting_queue.unavailable", "{call}",
             "Waiting queue calls that couldn't reach Redis (the user went on as admitted).");
+        _holdExpiryScheduled = meter.CreateCounter<long>(
+            "ticketing.hold_expiry.scheduled", "{booking}", "Hold expiry messages queued after a reserve.");
+        _holdExpiryDropped = meter.CreateCounter<long>(
+            "ticketing.hold_expiry.dropped", "{message}",
+            "Hold expiry messages lost (publish buffer full, broker down, unreadable, or failed twice), by reason. " +
+            "The lazy expiration covers them.");
+        _holdExpiryProcessed = meter.CreateCounter<long>(
+            "ticketing.hold_expiry.processed", "{message}", "Hold expiry messages handled by the consumer, by outcome.");
+        _holdExpiryLag = meter.CreateHistogram<double>(
+            "ticketing.hold_expiry.lag", "s",
+            "How long after its hold ran out a pending booking was handled by the hold expiry consumer.",
+            advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = [0.5, 1, 2.5, 5, 10, 30, 60, 300] });
     }
 
     public void BookingReserved(int ticketCount)
@@ -176,4 +192,16 @@ public sealed class TicketingMetrics
     public void WaitingQueuePassRequired() => _waitingQueuePassRequired.Add(1);
 
     public void WaitingQueueUnavailable() => _waitingQueueUnavailable.Add(1);
+
+    public void HoldExpiryScheduled() => _holdExpiryScheduled.Add(1);
+
+    /// <param name="reason"><c>buffer_full</c>, <c>broker_unavailable</c>, <c>invalid_message</c> or <c>failed</c>.</param>
+    public void HoldExpiryDropped(string reason) =>
+        _holdExpiryDropped.Add(1, new KeyValuePair<string, object?>("reason", reason));
+
+    /// <param name="outcome">What the consumer found (a fixed set, see <c>HoldExpiryOutcome</c>).</param>
+    public void HoldExpiryProcessed(string outcome) =>
+        _holdExpiryProcessed.Add(1, new KeyValuePair<string, object?>("outcome", outcome));
+
+    public void HoldExpiryLag(TimeSpan lag) => _holdExpiryLag.Record(Math.Max(lag.TotalSeconds, 0));
 }

@@ -58,6 +58,7 @@ Teste rápido: o request 87 da pasta 8 do Postman (ou `curl -N http://localhost:
 | Reserva de assento | `BookingService.ReserveAsync`, depois do `CommitAsync` | `taken` |
 | Cancel | `BookingHolds.ReleaseAsync`, depois do commit | `available` |
 | Expiração lazy (leitura, checkout ou cancel de uma booking vencida) | `BookingHolds.ReleaseAsync` | `available` |
+| Expiração pelo consumer de `hold-expiry` (o hold acabou, com `Features:RabbitMq`) | `BookingHolds.ReleaseAsync`, via `HoldExpiryHandler` | `available` |
 | Venda (webhook do Stripe) | não publica | `reserved` vira `sold`, e no mapa os dois são `taken` |
 
 - **Só depois do commit**, para ninguém ver um assento pego por uma reserva que voltou atrás.
@@ -138,7 +139,7 @@ Sem Docker, os testes de integração são pulados.
 
 ## Limites aceitos
 
-- **Hold vencido não é anunciado na hora.** O mapa já mostra como livre um ticket com `reserved_until` no passado, mas quem estava com o stream aberto só vê o assento livre quando alguém expira a booking (leitura, checkout, cancel) ou recarrega o mapa. A expiração proativa (fila `hold-expiry` com dead-letter, ver [`arquitetura.md`](arquitetura.md#componentes)) é a próxima etapa e vai publicar por aqui.
-- **A expiração em lote do `GET /api/bookings/me`** não publica, pelo mesmo motivo.
+- **Sem RabbitMQ, o hold vencido não é anunciado na hora.** O mapa já mostra como livre um ticket com `reserved_until` no passado, mas quem estava com o stream aberto só vê o assento livre quando alguém expira a booking (leitura, checkout, cancel) ou recarrega o mapa. Com `Features:RabbitMq` ligada, o consumer de `hold-expiry` expira a booking logo depois do hold e publica `available` (ver [`expiracao-do-hold.md`](expiracao-do-hold.md)).
+- **A expiração em lote do `GET /api/bookings/me`** não publica. Com o consumer, ela só pega uma booking nos poucos segundos entre o fim do hold e a chegada da mensagem.
 - **Lote novo durante a venda** (`POST .../tickets`) não é anunciado: os assentos novos aparecem quando o client recarrega o mapa.
 - **Conexões SSE contam para o limite da instância.** Cada client segura uma conexão aberta. Não há limite por IP na API; ele fica no load balancer, como o rate limit por IP.

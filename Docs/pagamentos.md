@@ -172,6 +172,7 @@ Cada fluxo trata o resultado de um jeito:
 |---|---|---|---|
 | **Cancel** (`POST /api/bookings/{id}/cancel`) | Solta os tickets e a booking vira `cancelled` | `409 PaymentInProgress`: a booking fica como está e o webhook a confirma | `502 PaymentProviderUnavailable`, a booking **não** é cancelada e o user tenta de novo |
 | **Expiração preguiçosa** (`GET /api/bookings/{id}`, checkout e cancel de uma booking vencida) | Solta os tickets e a booking vira `expired` | A booking **não expira**: fica para o webhook vender, ou estornar se alguém pegou os tickets | Expira mesmo assim; se o PI for pago depois, o webhook estorna |
+| **Expiração pelo consumer** (fila `hold-expiry`, com `Features:RabbitMq`; ver [`expiracao-do-hold.md`](expiracao-do-hold.md)) | Igual à preguiçosa | Igual à preguiçosa | Igual à preguiçosa |
 | **Expiração em lote** (`GET /api/bookings/me`) | Não chama o Stripe | Não chama o Stripe | Não chama o Stripe |
 
 Na expiração em lote, se alguém pagar um PI esquecido, o webhook estorna. Uma booking `confirmed` não pode ser cancelada: o cancel devolve `409 InvalidBookingStatus`.

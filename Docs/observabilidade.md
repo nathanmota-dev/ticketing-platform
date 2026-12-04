@@ -168,7 +168,7 @@ Configuração em `Common/Telemetry/TelemetryExtensions.cs`, chamada no `Program
 | `ticketing_payments_cancelled_total` | Pagamentos cancelados antes de serem pagos (booking cancelada ou expirada). |
 | `ticketing_payments_refunded_late_total` | Pagamentos que chegaram depois de a booking perder os tickets, e foram estornados. |
 | `ticketing_bookings_cancelled_total` | Reserva cancelada pelo usuário. |
-| `ticketing_bookings_expired_total` | Reserva cujo prazo (`Bookings:HoldMinutes`, padrão 10 min) acabou. A expiração é preguiçosa (acontece quando alguém lê a reserva), então o contador sobe nessa hora. |
+| `ticketing_bookings_expired_total` | Reserva cujo prazo (`Bookings:HoldMinutes`, padrão 10 min) acabou. Sem RabbitMQ, a expiração é preguiçosa (acontece quando alguém lê a reserva), então o contador sobe nessa hora. Com `Features:RabbitMq`, o consumer de `hold-expiry` a expira poucos segundos depois do prazo. |
 | `ticketing_ticket_lock_conflicts_total` | Reserva barrada pelo lock no Redis, antes do banco. Também conta em `reserve_conflicts`; a razão entre os dois mostra quanto da disputa o Redis segura. |
 | `ticketing_ticket_lock_unavailable_total` | Chamada ao lock que não alcançou o Redis. A reserva seguiu só com o banco (fail-open). Acima de zero, o Redis está fora do ar. |
 | `ticketing_event_cache_hits_total` | Leitura pública de evento respondida pelo cache no Redis (só com `Features:Cache` ligada). A tag `kind` é `details` ou `list`. |
@@ -179,6 +179,10 @@ Configuração em `Common/Telemetry/TelemetryExtensions.cs`, chamada no `Program
 | `ticketing_seat_changes_delivered_total` | Mudança entregue a um client SSE desta instância (uma por client). |
 | `ticketing_seat_stream_resyncs_total` | Client SSE mandado recarregar o mapa, por `reason`: `slow_client` ou `broker_reconnected`. |
 | `ticketing_seat_stream_clients` | Clients SSE conectados agora nesta instância (sobe e desce). |
+| `ticketing_hold_expiry_scheduled_total` | Expiração de hold agendada no RabbitMQ depois de um reserve (só com `Features:RabbitMq`). |
+| `ticketing_hold_expiry_dropped_total` | Agendamento perdido, por `reason`: `buffer_full`, `broker_unavailable`, `invalid_message` ou `failed` (o consumer falhou duas vezes). Essas reservas expiram pela via preguiçosa. |
+| `ticketing_hold_expiry_processed_total` | Mensagem processada pelo consumer de `hold-expiry`, por `outcome`: `expired`, `settled`, `payment_in_progress`, `not_due` ou `not_found` (ver [`expiracao-do-hold.md`](expiracao-do-hold.md#o-consumer)). |
+| `ticketing_hold_expiry_lag_seconds` | Histograma do atraso entre o fim do hold e a expiração pelo consumer. Perto da margem (`RabbitMq:HoldExpiryGrace`, 5 s) é o normal; acima disso, o consumer está atrasado. |
 
 As métricas **não levam ids** (de usuário, reserva ou evento) como tag. Cada valor diferente vira uma série nova no Prometheus, e isso explode o armazenamento. Para investigar uma reserva específica, use os logs e os traces.
 

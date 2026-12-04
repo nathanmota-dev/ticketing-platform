@@ -1,10 +1,11 @@
+using Microsoft.Extensions.Options;
 using RabbitMQ.Client;
 
 namespace ticketing_platform.Services.SeatChanges;
 
 /// <summary>
-/// The <c>RabbitMq</c> section: where the broker is (the docker-compose one by default) and how the seat change queues
-/// behave. Only read with <c>Features:RabbitMq</c> on.
+/// The <c>RabbitMq</c> section: where the broker is (the docker-compose one by default), how the seat change queues
+/// behave, and the margin of the hold expiry. Only read with <c>Features:RabbitMq</c> on.
 /// </summary>
 public sealed class RabbitMqSettings
 {
@@ -34,11 +35,19 @@ public sealed class RabbitMqSettings
     /// <summary>The most seat changes an instance's queue holds; past it, the oldest go first.</summary>
     public int SeatChangeQueueLimit { get; init; } = 10_000;
 
+    /// <summary>
+    /// How long after the hold a booking's expiry message comes out of the waiting queue. Covers the time between
+    /// <c>ExpiresAt</c> (set when the reserve starts) and the publish, and the clock skew between instances, so the
+    /// message never arrives while the booking isn't due yet.
+    /// </summary>
+    public TimeSpan HoldExpiryGrace { get; init; } = TimeSpan.FromSeconds(5);
+
     public bool IsValid() =>
         !string.IsNullOrWhiteSpace(Host) &&
         (Port == AmqpTcpEndpoint.UseDefaultPort || Port is > 0 and <= 65535) &&
         !string.IsNullOrWhiteSpace(Username) &&
-        SeatChangeTtl > TimeSpan.Zero && SeatChangeQueueLimit > 0;
+        SeatChangeTtl > TimeSpan.Zero && SeatChangeQueueLimit > 0 &&
+        HoldExpiryGrace >= TimeSpan.Zero;
 
     /// <summary>
     /// A connection factory that recovers the connection, and what was declared on it (exchange, queue, binding and
@@ -58,4 +67,28 @@ public sealed class RabbitMqSettings
         NetworkRecoveryInterval = TimeSpan.FromSeconds(5),
         RequestedConnectionTimeout = TimeSpan.FromSeconds(5)
     };
+}
+
+public static class RabbitMqSettingsServiceCollectionExtensions
+{
+    /// <summary>
+    /// Binds and validates the <c>RabbitMq</c> section, once: the seat changes and the hold expiry both call it.
+    /// </summary>
+    public static IServiceCollection AddRabbitMqSettings(this IServiceCollection services)
+    {
+        if (services.Any(d => d.ServiceType == typeof(IValidateOptions<RabbitMqSettings>)))
+        {
+            return services;
+        }
+
+        services.AddOptions<RabbitMqSettings>()
+            .BindConfiguration(RabbitMqSettings.SectionName)
+            .Validate(
+                settings => settings.IsValid(),
+                "RabbitMq needs a Host, a Port between 1 and 65535, a Username, a positive SeatChangeTtl and " +
+                "SeatChangeQueueLimit, and a HoldExpiryGrace of zero or more.")
+            .ValidateOnStart();
+
+        return services;
+    }
 }

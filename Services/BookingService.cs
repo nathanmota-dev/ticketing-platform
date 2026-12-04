@@ -4,6 +4,7 @@ using ticketing_platform.Common.Telemetry;
 using ticketing_platform.DTOs;
 using ticketing_platform.Models;
 using ticketing_platform.Repositories;
+using ticketing_platform.Services.HoldExpiry;
 using ticketing_platform.Services.Locking;
 using ticketing_platform.Services.SeatChanges;
 using ticketing_platform.Services.Security;
@@ -19,6 +20,7 @@ public sealed class BookingService(
     ITicketLockService ticketLock,
     BookingHolds holds,
     ISeatChangePublisher seatChanges,
+    IHoldExpiryScheduler holdExpiry,
     IWaitingQueue waitingQueue,
     IOptions<BookingSettings> bookingSettings,
     TimeProvider timeProvider,
@@ -146,6 +148,10 @@ public sealed class BookingService(
             {
                 seatChanges.Publish(change);
             }
+
+            // Expires the booking when its hold runs out, if nobody does it first. Best effort: lost, the lazy
+            // expiration covers it.
+            holdExpiry.Schedule(booking.Id);
 
             // The buyer keeps their place in the waiting queue while they pay. Best effort: it never fails the reserve.
             await waitingQueue.ExtendPassAsync(caller.UserId, booking.ExpiresAt);

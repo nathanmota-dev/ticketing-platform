@@ -27,14 +27,15 @@ public sealed class RabbitMqFixture : IAsyncLifetime
 
     private HttpClient _management = null!;
 
-    /// <summary>Settings that point to the container, with a short TTL so the tests don't wait.</summary>
-    public RabbitMqSettings Settings(TimeSpan? seatChangeTtl = null) => new()
+    /// <summary>Settings that point to the container, with short delays so the tests don't wait.</summary>
+    public RabbitMqSettings Settings(TimeSpan? seatChangeTtl = null, TimeSpan? holdExpiryGrace = null) => new()
     {
         Host = _container.Hostname,
         Port = _container.GetMappedPublicPort(AmqpPort),
         Username = User,
         Password = Password,
-        SeatChangeTtl = seatChangeTtl ?? TimeSpan.FromSeconds(30)
+        SeatChangeTtl = seatChangeTtl ?? TimeSpan.FromSeconds(30),
+        HoldExpiryGrace = holdExpiryGrace ?? TimeSpan.FromSeconds(5)
     };
 
     public async Task InitializeAsync()

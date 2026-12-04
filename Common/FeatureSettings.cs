@@ -12,8 +12,10 @@ public sealed class FeatureSettings
     public bool Cache { get; init; }
 
     /// <summary>
-    /// Sends the seat changes to every API instance through a RabbitMQ fanout exchange (one queue per instance). Off,
-    /// they only reach the SSE clients of the instance that made them, which is enough with one instance.
+    /// Sends the seat changes to every API instance through a RabbitMQ fanout exchange (one queue per instance), and
+    /// expires the holds when they run out through a waiting queue with a TTL and a dead-letter exchange. Off, the seat
+    /// changes only reach the SSE clients of the instance that made them (enough with one instance), and the holds
+    /// only expire lazily.
     /// </summary>
     public bool RabbitMq { get; init; }
 

@@ -20,12 +20,7 @@ public static class SeatChangesServiceCollectionExtensions
             return services;
         }
 
-        services.AddOptions<RabbitMqSettings>()
-            .BindConfiguration(RabbitMqSettings.SectionName)
-            .Validate(
-                settings => settings.IsValid(),
-                "RabbitMq needs a Host, a Port between 1 and 65535, a Username, and a positive SeatChangeTtl and SeatChangeQueueLimit.")
-            .ValidateOnStart();
+        services.AddRabbitMqSettings();
 
         services.AddSingleton<RabbitMqSeatChangePublisher>();
         services.AddSingleton<ISeatChangePublisher>(sp => sp.GetRequiredService<RabbitMqSeatChangePublisher>());

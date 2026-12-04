@@ -15,6 +15,7 @@ using ticketing_platform.Models;
 using ticketing_platform.Repositories;
 using ticketing_platform.Services;
 using ticketing_platform.Services.Caching;
+using ticketing_platform.Services.HoldExpiry;
 using ticketing_platform.Services.Locking;
 using ticketing_platform.Services.Payments;
 using ticketing_platform.Services.RateLimiting;
@@ -98,6 +99,10 @@ builder.Services.AddWaitingQueue(builder.Configuration);
 // Seat changes streamed by SSE; through the RabbitMQ fanout exchange when Features:RabbitMq is on, in memory otherwise.
 // See Docs/assentos-em-tempo-real.md.
 builder.Services.AddSeatChanges(builder.Configuration);
+
+// Proactive hold expiry: a waiting queue with a TTL and a dead-letter exchange in RabbitMQ when Features:RabbitMq is
+// on; only the lazy expiration otherwise. See Docs/expiracao-do-hold.md.
+builder.Services.AddHoldExpiry(builder.Configuration);
 
 // Events, with the public reads cached in Redis when Features:Cache is on. See Docs/deploy.md.
 builder.Services.AddEventService(builder.Configuration);
