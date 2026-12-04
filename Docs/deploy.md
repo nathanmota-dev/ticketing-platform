@@ -27,13 +27,13 @@ Booleanos no config (`Features:*`, classe `FeatureSettings`), lidos no `Program.
 | Flag | Ligada | Desligada |
 |---|---|---|
 | `Features:Cache` | `CachedEventService`, um decorator do `IEventService`, guarda no Redis os detalhes e a listagem pública de eventos (ver [`eventos-e-reservas.md`](eventos-e-reservas.md#cache-de-eventos)). TTLs em `EventCache:*` | O `EventService` lê direto do banco |
-| `Features:RabbitMq` | O publisher de mudança de assento usa a exchange *fanout* `seat-changes` do RabbitMQ (uma fila por instância, ver [`assentos-em-tempo-real.md`](assentos-em-tempo-real.md)). Com a próxima etapa, o consumer de *hold-expiry* vai expirar as bookings vencidas pela dead-letter exchange. Conexão na seção `RabbitMq` | O publisher fica em memória e entrega direto ao SSE da mesma instância, o que basta com uma instância só. A expiração do hold fica só lazy (a que já existe) |
+| `Features:RabbitMq` | O publisher de mudança de assento usa a exchange *fanout* `seat-changes` do RabbitMQ (uma fila por instância, ver [`assentos-em-tempo-real.md`](assentos-em-tempo-real.md)). O reserve agenda a expiração do hold numa fila com TTL, e o consumer de `hold-expiry` expira as bookings vencidas pela dead-letter exchange e anuncia os assentos (ver [`expiracao-do-hold.md`](expiracao-do-hold.md)). Conexão na seção `RabbitMq` | O publisher fica em memória e entrega direto ao SSE da mesma instância, o que basta com uma instância só. A expiração do hold fica só lazy (a que já existe) |
 | `Features:WaitingQueue` | A reserva exige o passe da fila virtual no Redis: no máximo `WaitingQueue:MaxActiveBuyers` compradores ao mesmo tempo, e os outros esperam na fila (ver [`fila-virtual.md`](fila-virtual.md)) | Todo mundo é admitido, e a reserva não passa pela fila |
 
 ### Sem RabbitMQ
 
 - **Assentos em tempo real:** o fanout só serve para avisar as outras instâncias. Com um dyno, o publisher em memória (`InMemorySeatChangePublisher`) entrega a mudança ao SSE da mesma instância. A interface (`ISeatChangePublisher`) tem as duas implementações, e o `AddSeatChanges` escolhe pela flag.
-- **Expiração do hold:** a expiração lazy continua valendo. Quando alguém lê ou altera uma booking vencida, ela é marcada como `expired` e o PaymentIntent pendente dela é cancelado. Os tickets voltam a ficar livres do mesmo jeito, porque o update condicional da reserva considera vencido o hold expirado. O consumer só adianta a mudança de status no banco e o aviso por SSE.
+- **Expiração do hold:** a expiração lazy continua valendo. Quando alguém lê ou altera uma booking vencida, ela é marcada como `expired` e o PaymentIntent pendente dela é cancelado. Os tickets voltam a ficar livres do mesmo jeito, porque o update condicional da reserva considera vencido o hold expirado. O consumer de `hold-expiry` só adianta a mudança de status no banco e o aviso por SSE.
 
 ### Sem a waiting queue
 
@@ -73,7 +73,7 @@ Os dois ambientes saem do mesmo código, e só mudam os planos, o número de dyn
 
 - [x] Flag `Features:Cache`, com o cache de eventos.
 - [x] Flag `Features:RabbitMq`, com os assentos em tempo real (fanout + SSE).
-- [ ] Consumer de *hold-expiry* atrás da mesma `Features:RabbitMq`.
+- [x] Consumer de *hold-expiry* atrás da mesma `Features:RabbitMq` (ver [`expiracao-do-hold.md`](expiracao-do-hold.md)).
 - [x] Flag `Features:WaitingQueue`, com a fila virtual.
 - [ ] Aplicar o contexto do RLS por transação, para a API poder usar a connection string *pooled* do Neon e o PgBouncer do `scale`.
 - [x] Terraform da borda (Cloudflare), validado com `terraform test` e simulado localmente com nginx (ver [`borda.md`](borda.md)).

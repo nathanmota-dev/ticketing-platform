@@ -98,6 +98,7 @@ A API pela borda fica em https://localhost:8443 (certificado autoassinado). O Te
 - **Rate limit por user** na reserva e na entrada da fila, contado no Redis.
 - **Virtual waiting queue:** no máximo N compradores reservam ao mesmo tempo, para proteger as conexões do PostgreSQL. Enquanto há vaga, a pessoa é admitida na hora. Com a fila cheia, ela recebe a posição e é admitida quando alguém termina a compra, desiste ou deixa o passe vencer. A admissão roda num script Lua no Redis, ligada pela flag `Features:WaitingQueue` (ver [`Docs/fila-virtual.md`](Docs/fila-virtual.md)).
 - **Assentos em tempo real:** quem está com o mapa aberto vê os assentos sendo pegos e soltos por SSE. Entre instâncias, a mudança passa por uma exchange *fanout* do RabbitMQ (uma fila por instância), ligada pela flag `Features:RabbitMq`; sem ela, vai em memória (ver [`Docs/assentos-em-tempo-real.md`](Docs/assentos-em-tempo-real.md)).
+- **Expiração do hold pelo RabbitMQ:** a reserva agenda uma mensagem numa fila com TTL. Quando o hold vence, a mensagem cai na *dead-letter exchange*, e um consumer, numa fila compartilhada pelas instâncias, expira a booking e avisa por SSE que os assentos voltaram. Também vem com a flag `Features:RabbitMq`; sem ela, a booking expira quando alguém a lê (ver [`Docs/expiracao-do-hold.md`](Docs/expiracao-do-hold.md)).
 - **Row-level security** no PostgreSQL: cada user só vê as próprias bookings e pagamentos.
 - **Observabilidade:** traces, métricas e logs com OpenTelemetry, no Grafana (Tempo, Loki e Prometheus).
 - **Infra de borda:** CDN e load balancer simulados por um nginx na frente de N réplicas da API (TLS, cache das leituras públicas com o TTL que a API define, rate limit por IP e `least_conn` por causa do SSE), com smoke test. O IaC do Cloudflare (plano free) fica em Terraform, validado com `terraform test` (ver [`Docs/borda.md`](Docs/borda.md)).
@@ -105,6 +106,5 @@ A API pela borda fica em https://localhost:8443 (certificado autoassinado). O Te
 
 ### Próximas
 
-- Expiração do hold pelo RabbitMQ (TTL + dead-letter), avisando os assentos liberados.
 - Teste de carga com k6, com os números registrados aqui.
 - Deploy de demo no Heroku (ver [`Docs/deploy.md`](Docs/deploy.md)).

@@ -292,7 +292,7 @@ Os tickets são inseridos com SQL em massa (`INSERT ... SELECT` com `uuidv7()` e
 | `reserved` | preso a uma booking `pending` até `reserved_until` |
 | `sold` | booking confirmada |
 
-**Expiração sem job.** Um ticket `reserved` com `reserved_until` no passado conta como livre: a disponibilidade e o mapa de assentos já o mostram livre, e a reserva seguinte simplesmente o pega de volta. Não precisa de job: a chave do lock no Redis expira sozinha junto com o hold.
+**Expiração sem job.** Um ticket `reserved` com `reserved_until` no passado conta como livre: a disponibilidade e o mapa de assentos já o mostram livre, e a reserva seguinte simplesmente o pega de volta. Não precisa de job: a chave do lock no Redis expira sozinha junto com o hold. Com `Features:RabbitMq` ligada, um consumer também expira a booking logo depois do hold, para anunciar os assentos por SSE (ver [`expiracao-do-hold.md`](expiracao-do-hold.md)), mas a correção não depende dele.
 
 **Concorrência.** Dois users reservando o mesmo ticket ao mesmo tempo não podem os dois conseguir. A reserva é um update condicional:
 
