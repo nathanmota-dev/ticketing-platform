@@ -26,7 +26,6 @@ flowchart LR
     Queue["Virtual waiting queue (in the API)<br/>max N active buyers"]
     App["API .NET<br/>N instances<br/><br/>auth and rate limiting<br/>events and search<br/>bookings"]
     DB[("PostgreSQL primary<br/>source of truth")]
-    Replica[("PostgreSQL<br/>read replica")]
     Lock[("Redis<br/>ticket lock<br/>waiting queue")]
     Cache[("Redis<br/>event cache")]
     MQ{{"RabbitMQ"}}
@@ -39,8 +38,6 @@ flowchart LR
     LB --> Queue
     Queue --> App
     App -->|"writes"| DB
-    App -->|"public reads"| Replica
-    DB -.->|"replication"| Replica
     App --> Lock
     App -->|"read cache"| Cache
     App <-->|"PaymentIntent<br/>webhook"| Stripe
@@ -98,7 +95,8 @@ A API pela borda fica em https://localhost:8443 (certificado autoassinado). O Te
 - **Ticket lock no Redis:** quem perde a disputa por um assento recebe `409` antes de chegar ao PostgreSQL. Se o Redis cair, o banco continua decidindo.
 - **Pagamento com Stripe:** checkout com PaymentIntent (cartão e Pix), webhook assinado que confirma a booking, recusa, cancelamento e estorno do pagamento que chega atrasado.
 - **Cache de eventos no Redis:** detalhes e listagem pública, ligado pela flag `Features:Cache`.
-- **Rate limit por user** na reserva, contado no Redis.
+- **Rate limit por user** na reserva e na entrada da fila, contado no Redis.
+- **Virtual waiting queue:** no máximo N compradores reservam ao mesmo tempo, para proteger as conexões do PostgreSQL. Enquanto há vaga, a pessoa é admitida na hora. Com a fila cheia, ela recebe a posição e é admitida quando alguém termina a compra, desiste ou deixa o passe vencer. A admissão roda num script Lua no Redis, ligada pela flag `Features:WaitingQueue` (ver [`Docs/fila-virtual.md`](Docs/fila-virtual.md)).
 - **Assentos em tempo real:** quem está com o mapa aberto vê os assentos sendo pegos e soltos por SSE. Entre instâncias, a mudança passa por uma exchange *fanout* do RabbitMQ (uma fila por instância), ligada pela flag `Features:RabbitMq`; sem ela, vai em memória (ver [`Docs/assentos-em-tempo-real.md`](Docs/assentos-em-tempo-real.md)).
 - **Row-level security** no PostgreSQL: cada user só vê as próprias bookings e pagamentos.
 - **Observabilidade:** traces, métricas e logs com OpenTelemetry, no Grafana (Tempo, Loki e Prometheus).
@@ -108,7 +106,5 @@ A API pela borda fica em https://localhost:8443 (certificado autoassinado). O Te
 ### Próximas
 
 - Expiração do hold pelo RabbitMQ (TTL + dead-letter), avisando os assentos liberados.
-- Virtual waiting queue na abertura de vendas.
-- Réplica de leitura do PostgreSQL (talvez).
 - Teste de carga com k6, com os números registrados aqui.
 - Deploy de demo no Heroku (ver [`Docs/deploy.md`](Docs/deploy.md)).

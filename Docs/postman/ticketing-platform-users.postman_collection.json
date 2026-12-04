@@ -2,7 +2,7 @@
   "info": {
     "name": "Ticketing Platform - Users",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
-    "description": "Operações principais de auth, do CRUD de users, do CRUD de locais (venues), do CRUD de eventos, da geração de ingressos e da compra (bookings). Rode a collection inteira no Collection Runner, na ordem: o Postman guarda o cookie `ticketing.session` do último login e manda nos requests seguintes.\n\nA pasta `2. Users (admin)` loga com `adminEmail`/`adminPassword`; esse admin precisa existir no banco (local: `admin@admin.com` / `admin`).\n\nA pasta `3. Venues (organizer)` usa o admin só para criar um organizer; depois loga como esse organizer, que cadastra e edita o próprio local.\n\nA pasta `4. Events (organizer)` reusa o organizer da pasta 3: cadastra um local, cria um evento (draft), gera os ingressos, publica, lista, cancela e apaga um rascunho. Rode a pasta 3 antes.\n\nA pasta `5. Tickets (organizer)` também reusa o organizer da pasta 3: cadastra um local com pista e cadeiras, cria um evento, gera o 1º e o 2º lote, publica e consulta a disponibilidade e o mapa de assentos.\n\nA pasta `6. Bookings (customer)` loga com `customerEmail` (padrão `customer@customer.com` / `s3nha-forte`, que precisa existir no banco; a pasta 1 troca pelo customer que ela cadastra) e usa o evento publicado da pasta 5: escolhe um assento no mapa, reserva o assento e 2 lugares de pista, tenta reservar o mesmo assento de novo (barrado pelo lock no Redis, `409`), faz o checkout no Stripe (o pagamento em si é pela Stripe CLI), reserva e cancela outra, e lista as compras. Rode a pasta 5 antes.\n\nA pasta `7. Pagamentos: caminho triste (customer)` testa, um cenário por subpasta, o cartão recusado e a nova tentativa, o cancel com pagamento pendente (cancela o PaymentIntent), o cancel de booking paga (`409`), a expiração cancelando o PaymentIntent e o pagamento atrasado (vende com o assento livre, estorna com o assento tomado). Os pagamentos são pela Stripe CLI, e os passos estão na descrição de cada request. Rode a pasta 5 antes.\n\nA pasta `8. Assentos em tempo real (RabbitMQ + SSE)` abre o stream SSE de assentos em duas instâncias da API (`baseUrl` e `baseUrl2`, com `Features:RabbitMq` ligada), reserva um assento numa e cancela na outra: os dois streams recebem as duas mudanças pela exchange fanout `seat-changes`. Os streams (8A) ficam abertos em abas próprias, fora do Runner; os passos estão na descrição da pasta. Rode a pasta 5 antes.\n\nTroque `baseUrl` (e `baseUrl2`) nas variáveis da collection se a API não estiver em http://localhost:5158."
+    "description": "Operações principais de auth, do CRUD de users, do CRUD de locais (venues), do CRUD de eventos, da geração de ingressos e da compra (bookings). Rode a collection inteira no Collection Runner, na ordem: o Postman guarda o cookie `ticketing.session` do último login e manda nos requests seguintes.\n\nA pasta `2. Users (admin)` loga com `adminEmail`/`adminPassword`; esse admin precisa existir no banco (local: `admin@admin.com` / `admin`).\n\nA pasta `3. Venues (organizer)` usa o admin só para criar um organizer; depois loga como esse organizer, que cadastra e edita o próprio local.\n\nA pasta `4. Events (organizer)` reusa o organizer da pasta 3: cadastra um local, cria um evento (draft), gera os ingressos, publica, lista, cancela e apaga um rascunho. Rode a pasta 3 antes.\n\nA pasta `5. Tickets (organizer)` também reusa o organizer da pasta 3: cadastra um local com pista e cadeiras, cria um evento, gera o 1º e o 2º lote, publica e consulta a disponibilidade e o mapa de assentos.\n\nA pasta `6. Bookings (customer)` loga com `customerEmail` (padrão `customer@customer.com` / `s3nha-forte`, que precisa existir no banco; a pasta 1 troca pelo customer que ela cadastra) e usa o evento publicado da pasta 5: escolhe um assento no mapa, reserva o assento e 2 lugares de pista, tenta reservar o mesmo assento de novo (barrado pelo lock no Redis, `409`), faz o checkout no Stripe (o pagamento em si é pela Stripe CLI), reserva e cancela outra, e lista as compras. Rode a pasta 5 antes.\n\nA pasta `7. Pagamentos: caminho triste (customer)` testa, um cenário por subpasta, o cartão recusado e a nova tentativa, o cancel com pagamento pendente (cancela o PaymentIntent), o cancel de booking paga (`409`), a expiração cancelando o PaymentIntent e o pagamento atrasado (vende com o assento livre, estorna com o assento tomado). Os pagamentos são pela Stripe CLI, e os passos estão na descrição de cada request. Rode a pasta 5 antes.\n\nA pasta `8. Assentos em tempo real (RabbitMQ + SSE)` abre o stream SSE de assentos em duas instâncias da API (`baseUrl` e `baseUrl2`, com `Features:RabbitMq` ligada), reserva um assento numa e cancela na outra: os dois streams recebem as duas mudanças pela exchange fanout `seat-changes`. Os streams (8A) ficam abertos em abas próprias, fora do Runner; os passos estão na descrição da pasta. Rode a pasta 5 antes.\n\nA pasta `9. Fila virtual (customer)` entra na fila virtual (`Features:WaitingQueue`), consulta a posição, reserva com o passe e sai da fila. Com a flag ligada, a reserva exige o passe: nas pastas 6 a 8, rode antes o 94 e o 95 (o passe dura 15 min). Rode a pasta 5 antes.\n\nTroque `baseUrl` (e `baseUrl2`) nas variáveis da collection se a API não estiver em http://localhost:5158."
   },
   "item": [
     {
@@ -3981,6 +3981,243 @@
           ]
         }
       ]
+    },
+    {
+      "name": "9. Fila virtual (customer)",
+      "description": "Fila virtual na frente da reserva (`Docs/fila-virtual.md`). Ligue `Features:WaitingQueue` (com a flag desligada todo mundo é admitido, e os requests passam do mesmo jeito). O customer entra na fila, consulta a posição, reserva 1 lugar de pista com o passe e sai da fila, devolvendo a vaga. Para ver a posição, suba a API com `WaitingQueue:MaxActiveBuyers=1` e entre na fila antes com outro user: o 95 responde `waiting` com `position` e `pollAfterSeconds`, e o 97 recebe `403 WaitingQueuePassRequired` até o customer ser admitido. Usa o evento publicado da pasta 5: rode a pasta 5 antes.",
+      "item": [
+        {
+          "name": "94. Login como customer",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "login"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{customerEmail}}\",\n  \"password\": \"s3nha-forte\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "95. Entrar na fila",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Admitido ou na fila\", () => pm.expect(pm.response.json().status).to.be.oneOf([\"admitted\", \"waiting\"]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/waiting-queue",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "waiting-queue"
+              ]
+            }
+          }
+        },
+        {
+          "name": "96. Posição na fila",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/waiting-queue/me",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "waiting-queue",
+                "me"
+              ]
+            }
+          }
+        },
+        {
+          "name": "97. Reservar pista com o passe",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 201\", () => pm.response.to.have.status(201));",
+                  "pm.collectionVariables.set(\"queueBookingId\", pm.response.json().id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/bookings",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "bookings"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"eventId\": \"{{eventId}}\",\n  \"ticketIds\": [],\n  \"generalAdmission\": [\n    {\n      \"sectionId\": \"{{pistaSectionId}}\",\n      \"quantity\": 1\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Só passa com o passe da fila (95). A reserva estende o passe até o fim do hold, para dar tempo de pagar."
+          }
+        },
+        {
+          "name": "98. Sair da fila (devolve a vaga)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 204\", () => pm.response.to.have.status(204));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/waiting-queue/me",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "waiting-queue",
+                "me"
+              ]
+            }
+          }
+        },
+        {
+          "name": "99. Logout do customer",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 204\", () => pm.response.to.have.status(204));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/logout",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "logout"
+              ]
+            }
+          }
+        }
+      ]
     }
   ],
   "variable": [
@@ -4138,6 +4375,10 @@
     },
     {
       "key": "realtimeBookingId",
+      "value": ""
+    },
+    {
+      "key": "queueBookingId",
       "value": ""
     }
   ]
