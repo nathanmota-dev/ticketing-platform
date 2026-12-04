@@ -20,6 +20,7 @@ using ticketing_platform.Services.Payments;
 using ticketing_platform.Services.RateLimiting;
 using ticketing_platform.Services.SeatChanges;
 using ticketing_platform.Services.Security;
+using ticketing_platform.Services.WaitingQueue;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -89,6 +90,10 @@ builder.Services.AddOptions<RateLimitSettings>()
     .ValidateOnStart();
 builder.Services.AddSingleton<IUserRateLimiter, RedisUserRateLimiter>();
 builder.Services.AddScoped<BookingHolds>();
+
+// Virtual waiting queue in front of the reserve: at most N buyers at once, the rest wait in line in Redis. Behind
+// Features:WaitingQueue; fails open. See Docs/fila-virtual.md.
+builder.Services.AddWaitingQueue(builder.Configuration);
 
 // Seat changes streamed by SSE; through the RabbitMQ fanout exchange when Features:RabbitMq is on, in memory otherwise.
 // See Docs/assentos-em-tempo-real.md.

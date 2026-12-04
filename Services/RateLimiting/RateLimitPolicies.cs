@@ -8,4 +8,7 @@ public static class RateLimitPolicies
 {
     /// <summary><c>POST /api/bookings</c>: reserving tickets.</summary>
     public const string Reserve = "reserve";
+
+    /// <summary><c>POST /api/waiting-queue</c>: joining the waiting queue.</summary>
+    public const string JoinQueue = "join-queue";
 }

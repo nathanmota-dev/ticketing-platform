@@ -45,6 +45,8 @@ public static class ErrorCatalog
         [ErrorCode.InvalidWebhookSignature] = new(StatusCodes.Status400BadRequest, "The webhook signature is invalid."),
         [ErrorCode.PaymentProviderUnavailable] = new(StatusCodes.Status502BadGateway, "The payment provider is unavailable. Try again."),
         [ErrorCode.PaymentInProgress] = new(StatusCodes.Status409Conflict, "The booking is being paid and can't be cancelled."),
+        [ErrorCode.WaitingQueuePassRequired] = new(StatusCodes.Status403Forbidden, "Join the waiting queue and wait to be admitted before reserving."),
+        [ErrorCode.NotInWaitingQueue] = new(StatusCodes.Status404NotFound, "You're not in the waiting queue."),
         [ErrorCode.InternalError] = new(StatusCodes.Status500InternalServerError, "An unexpected error occurred."),
     };
 

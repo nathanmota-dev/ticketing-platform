@@ -22,7 +22,14 @@
   },
   "Features": {
     "Cache": false,
-    "RabbitMq": false
+    "RabbitMq": false,
+    "WaitingQueue": false
+  },
+  "WaitingQueue": {
+    "MaxActiveBuyers": 100,
+    "PassMinutes": 15,
+    "IdleSeconds": 60,
+    "PollSeconds": 5
   },
   "EventCache": {
     "DetailsTtl": "00:05:00",
@@ -37,6 +44,10 @@
   "RateLimiting": {
     "Reserve": {
       "PermitLimit": 5,
+      "WindowSeconds": 60
+    },
+    "JoinQueue": {
+      "PermitLimit": 10,
       "WindowSeconds": 60
     }
   },
