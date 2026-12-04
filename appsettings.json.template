@@ -38,7 +38,11 @@
     "ListTtl": "00:00:30"
   },
   "Auth": {
-    "SessionLifetime": "3.00:00:00"
+    "SessionLifetime": "3.00:00:00",
+    "CookieSameSite": "Lax"
+  },
+  "Cors": {
+    "AllowedOrigins": []
   },
   "Bookings": {
     "HoldMinutes": 10

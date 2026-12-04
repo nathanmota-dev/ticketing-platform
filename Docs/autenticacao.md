@@ -55,11 +55,23 @@ sequenceDiagram
 |---|---|---|
 | Nome | `ticketing.session` | |
 | `HttpOnly` | sim | JavaScript da página não lê o cookie. |
-| `SameSite` | `Lax` | Front e API ficam no mesmo domínio. Isso bloqueia o envio do cookie em POST vindo de outros sites (CSRF). |
+| `SameSite` | `Lax` (default), `None` com o front em outro site | Configurável em `Auth:CookieSameSite`. Com o front no mesmo site da API, `Lax` basta e bloqueia o envio do cookie em POST vindo de outros sites (CSRF). Com o front em outro site, ver [Front em outro site](#front-em-outro-site-cors). |
 | `Secure` | sempre, menos em Development | Em dev aceita http para o perfil `http` funcionar. |
 | Expiração | **absoluta**, 3 dias | `SlidingExpiration = false`: usar a sessão não estende o prazo. Depois de 3 dias, precisa logar de novo. |
 
 O tempo de sessão pode ser mudado em `Auth:SessionLifetime` no `appsettings.json` (formato `d.hh:mm:ss`, por exemplo `3.00:00:00`). O default é 3 dias.
+
+## Front em outro site (CORS)
+
+No deploy, o front fica em outro domínio (por exemplo, `*.vercel.app`), e a API no `*.herokuapp.com`. Os dois são sufixos públicos, então o navegador trata o front como **outro site**. Para o login funcionar a partir do front, três peças andam juntas:
+
+| Peça | Config | O que faz |
+|---|---|---|
+| CORS com credenciais | `Cors:AllowedOrigins` (vazio por default) | Só as origens listadas recebem `Access-Control-Allow-Origin` e `Access-Control-Allow-Credentials`. O front chama com `credentials: 'include'`. Não aceita `*`: o navegador só manda o cookie para uma origem listada pelo nome. A resposta expõe `Location` e `Retry-After`. |
+| Cookie `SameSite=None` | `Auth:CookieSameSite=None` | Com `Lax`, o navegador não manda o cookie nos fetch de outro site, e toda chamada depois do login volta `401`. `None` exige `Secure`, que já vale fora de Development (em http local não funciona). |
+| `CrossSiteRequestGuard` | sempre ligado | Com `SameSite=None`, um form de qualquer site volta a mandar o cookie, e o CORS não impede o envio, só a leitura da resposta. O guard recusa com `403 Forbidden` um POST, PUT, PATCH ou DELETE cujo `Origin` não seja uma origem permitida nem a da própria API. Request sem `Origin` (curl, Postman, webhook da Stripe) passa, porque não vem de uma página de outro site. |
+
+No Heroku, cada origem vira uma config var com índice: `Cors__AllowedOrigins__0=https://front.example.com`, `Cors__AllowedOrigins__1=...`. Uma origem inválida (com caminho, `*` ou sem esquema) impede a API de subir.
 
 ## Quando as sessões são revogadas
 

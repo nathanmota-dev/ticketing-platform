@@ -129,6 +129,21 @@ var authSection = builder.Configuration.GetSection(AuthSettings.SectionName);
 builder.Services.Configure<AuthSettings>(authSection);
 var authSettings = authSection.Get<AuthSettings>() ?? new AuthSettings();
 
+// A front-end on another site calls the API from the browser with the session cookie: only the origins listed in
+// Cors:AllowedOrigins (none by default), and CrossSiteRequestGuard refuses writes from any other site. See Docs/autenticacao.md.
+var corsSettings = builder.Configuration.GetSection(CorsSettings.SectionName).Get<CorsSettings>() ?? new CorsSettings();
+builder.Services.AddOptions<CorsSettings>()
+    .BindConfiguration(CorsSettings.SectionName)
+    .Validate(settings => settings.IsValid(), "Every Cors:AllowedOrigins entry must be an origin like https://app.example.com (no path or wildcard).")
+    .ValidateOnStart();
+builder.Services.AddCors(options => options.AddDefaultPolicy(policy => policy
+    .WithOrigins(corsSettings.NormalizedOrigins())
+    .AllowCredentials()
+    .AllowAnyHeader()
+    .AllowAnyMethod()
+    .WithExposedHeaders("Location", "Retry-After")
+    .SetPreflightMaxAge(TimeSpan.FromMinutes(10))));
+
 // The keys that encrypt the auth cookie live in the database. Otherwise a restart (or a second
 // instance) would use new keys and every user would be logged out.
 builder.Services
@@ -143,7 +158,8 @@ builder.Services
     {
         options.Cookie.Name = "ticketing.session";
         options.Cookie.HttpOnly = true;
-        options.Cookie.SameSite = SameSiteMode.Lax;
+        // Lax by default; None when the front-end is on another site (Auth:CookieSameSite).
+        options.Cookie.SameSite = authSettings.CookieSameSite;
         // Plain http is only allowed in development, so the "http" launch profile keeps working.
         options.Cookie.SecurePolicy = builder.Environment.IsDevelopment()
             ? CookieSecurePolicy.SameAsRequest
@@ -202,6 +218,9 @@ if (app.Environment.IsDevelopment())
 }
 
 app.UseHttpsRedirection();
+
+app.UseCors();
+app.UseCrossSiteRequestGuard();
 
 app.UseAuthentication();
 app.UseRowLevelSecurity();

@@ -64,6 +64,7 @@ Os dois ambientes saem do mesmo código, e só mudam os planos, o número de dyn
 - **Os créditos do Heroku têm data de validade:** confira antes de contar com eles por mais de um ano.
 - **O health check não consulta o banco.** Um monitor de uptime pingando um endpoint que consulta o banco mantém o Neon sempre acordado e consome as horas do free tier.
 - **IP do cliente:** configure `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true` no app. O router do Heroku acrescenta o IP do cliente no `X-Forwarded-For`, e sem essa variável a sessão grava o IP do router.
+- **Front em outro domínio:** configure `Cors__AllowedOrigins__0` com a origem do front e `Auth__CookieSameSite=None`. Sem os dois, o login funciona mas as chamadas seguintes do front voltam `401` (ver [`autenticacao.md`](autenticacao.md#front-em-outro-site-cors)).
 - **Imagem:** o `Dockerfile` da raiz já escuta na `$PORT` do Heroku, se o deploy for por container.
 - **Dyno Basic, não Eco.** O Eco dorme depois de 30 min sem tráfego.
 - **RLS e a connection string *pooled* do Neon.** A *pooled* passa por um PgBouncer em *transaction pooling*. A API aplica o role `ticketing_app` e o user do request como configurações de sessão (ver [`rate-limit-e-rls.md`](rate-limit-e-rls.md#custos-e-limites)), e com esse PgBouncer a query seguinte pode cair em outra conexão do servidor, sem o role ou com o user de outro request. Até o interceptor aplicar o contexto por transação (`set_config(..., true)`), a API usa a connection string direta. Com 1 dyno, o pool do próprio Npgsql basta.
