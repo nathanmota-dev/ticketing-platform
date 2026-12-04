@@ -23,20 +23,25 @@ public sealed class BookingsController(IBookingService bookingService, IPaymentS
     /// Reserves tickets of one published event for 10 minutes: seats by ticket id, and general admission tickets by
     /// section and quantity (taken from the batch on sale). All or nothing: if any ticket isn't free, nothing is
     /// reserved. Up to 10 tickets per booking. Limited per user (<c>RateLimiting:Reserve</c>, 5 a minute by default).
+    /// With the waiting queue on, needs its pass (<c>POST /api/waiting-queue</c>), and the pass lasts until the booking's
+    /// hold ends.
     /// </summary>
     /// <param name="request">The event and the tickets.</param>
     /// <param name="cancellationToken"></param>
     /// <response code="201">Pending booking created. Pay it (checkout) before <c>expiresAt</c>.</response>
     /// <response code="400">Invalid fields (<c>InvalidParameters</c>), or a ticket or section that can't be booked for this event (<c>InvalidTickets</c>).</response>
     /// <response code="401">Not logged in (<c>Unauthorized</c>).</response>
+    /// <response code="403">No pass of the waiting queue: join it and wait to be admitted (<c>WaitingQueuePassRequired</c>).</response>
     /// <response code="404">No event with this id, or it's a draft the caller can't see (<c>EventNotFound</c>).</response>
     /// <response code="409">The event isn't published (<c>InvalidEventStatus</c>) or has started (<c>EventAlreadyStarted</c>), or some tickets aren't free anymore (<c>TicketsUnavailable</c>).</response>
     /// <response code="429">Too many reserves by this user; try again after the <c>Retry-After</c> seconds (<c>TooManyRequests</c>).</response>
     [HttpPost]
     [UserRateLimit(RateLimitPolicies.Reserve)]
+    [RequiresWaitingQueuePass]
     [ProducesResponseType<BookingResponse>(StatusCodes.Status201Created)]
     [ProducesResponseType<ErrorResponse>(StatusCodes.Status400BadRequest)]
     [ProducesResponseType<ErrorResponse>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ErrorResponse>(StatusCodes.Status403Forbidden)]
     [ProducesResponseType<ErrorResponse>(StatusCodes.Status404NotFound)]
     [ProducesResponseType<ErrorResponse>(StatusCodes.Status409Conflict)]
     [ProducesResponseType<ErrorResponse>(StatusCodes.Status429TooManyRequests)]

@@ -7,6 +7,7 @@ using ticketing_platform.Repositories;
 using ticketing_platform.Services.Locking;
 using ticketing_platform.Services.SeatChanges;
 using ticketing_platform.Services.Security;
+using ticketing_platform.Services.WaitingQueue;
 
 namespace ticketing_platform.Services;
 
@@ -18,6 +19,7 @@ public sealed class BookingService(
     ITicketLockService ticketLock,
     BookingHolds holds,
     ISeatChangePublisher seatChanges,
+    IWaitingQueue waitingQueue,
     IOptions<BookingSettings> bookingSettings,
     TimeProvider timeProvider,
     TicketingMetrics metrics,
@@ -144,6 +146,9 @@ public sealed class BookingService(
             {
                 seatChanges.Publish(change);
             }
+
+            // The buyer keeps their place in the waiting queue while they pay. Best effort: it never fails the reserve.
+            await waitingQueue.ExtendPassAsync(caller.UserId, booking.ExpiresAt);
 
             return await ToResponseAsync(booking, cancellationToken);
         }

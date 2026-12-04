@@ -18,7 +18,8 @@ public interface IBookingService
     /// free, nothing is reserved. The seats are first locked in Redis (<see cref="Locking.ITicketLockService"/>), so a
     /// user who loses the race for a seat is refused before the database; PostgreSQL still has the final say. After the
     /// commit, the seats are announced as taken to the clients watching the event
-    /// (<see cref="SeatChanges.ISeatChangePublisher"/>). Fails with <see cref="ErrorCode.EventNotFound"/>,
+    /// (<see cref="SeatChanges.ISeatChangePublisher"/>), and the caller's pass of the waiting queue is extended to the
+    /// hold's end (<see cref="WaitingQueue.IWaitingQueue"/>). Fails with <see cref="ErrorCode.EventNotFound"/>,
     /// <see cref="ErrorCode.InvalidEventStatus"/>, <see cref="ErrorCode.EventAlreadyStarted"/>,
     /// <see cref="ErrorCode.InvalidTickets"/> or <see cref="ErrorCode.TicketsUnavailable"/>.
     /// </summary>

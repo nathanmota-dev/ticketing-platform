@@ -5,6 +5,7 @@ using ticketing_platform.DTOs;
 using ticketing_platform.Models;
 using ticketing_platform.Repositories;
 using ticketing_platform.Services.Security;
+using ticketing_platform.Services.WaitingQueue;
 
 namespace ticketing_platform.Services.Payments;
 
@@ -17,6 +18,7 @@ public sealed class PaymentService(
     IPaymentRepository paymentRepository,
     IBookingRepository bookingRepository,
     BookingHolds holds,
+    IWaitingQueue waitingQueue,
     DbAccessContext dbAccess,
     TimeProvider timeProvider,
     TicketingMetrics metrics,
@@ -215,6 +217,9 @@ public sealed class PaymentService(
 
                 // The tickets are sold: the database refuses them from now on, so the lock has nothing left to filter.
                 await holds.UnlockAsync(booking);
+
+                // The purchase is done: the buyer's place in the waiting queue goes to the next user in line.
+                await waitingQueue.ReleaseAsync(booking.UserId);
 
                 metrics.PaymentSucceeded();
                 metrics.BookingConfirmed();

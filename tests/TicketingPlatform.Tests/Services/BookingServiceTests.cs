@@ -14,6 +14,7 @@ using ticketing_platform.Services.Payments;
 using ticketing_platform.Services.SeatChanges;
 using ticketing_platform.Services.Security;
 using TicketingPlatform.Tests.Common;
+using ticketing_platform.Services.WaitingQueue;
 
 namespace TicketingPlatform.Tests.Services;
 
@@ -37,6 +38,7 @@ public class BookingServiceTests : IDisposable
     private readonly Mock<IPaymentProvider> _provider = new();
     private readonly Mock<IDbContextTransaction> _transaction = new();
     private readonly Mock<ISeatChangePublisher> _seatChanges = new();
+    private readonly Mock<IWaitingQueue> _waitingQueue = new();
     private readonly TestMeterFactory _meterFactory = new();
     private readonly BookingService _service;
 
@@ -97,7 +99,8 @@ public class BookingServiceTests : IDisposable
             metrics, NullLogger<BookingHolds>.Instance);
         _service = new BookingService(
             _bookings.Object, _events.Object, _venues.Object, _tickets.Object, _ticketLock.Object, holds,
-            _seatChanges.Object, Options.Create(new BookingSettings()), time.Object, metrics, NullLogger<BookingService>.Instance);
+            _seatChanges.Object, _waitingQueue.Object, Options.Create(new BookingSettings()), time.Object, metrics,
+            NullLogger<BookingService>.Instance);
     }
 
     public void Dispose() => _meterFactory.Dispose();
@@ -243,6 +246,7 @@ public class BookingServiceTests : IDisposable
         _transaction.Verify(t => t.CommitAsync(It.IsAny<CancellationToken>()), Times.Once);
         Assert.Equal(1, Total(reserved));
         Assert.Equal(2, Total(ticketsReserved));
+        _waitingQueue.Verify(q => q.ExtendPassAsync(Buyer.UserId, Now.UtcDateTime.AddMinutes(10)), Times.Once);
     }
 
     [Fact]
@@ -387,6 +391,7 @@ public class BookingServiceTests : IDisposable
         _bookings.Verify(b => b.InsertItemsAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
         Assert.Equal(1, Total(conflicts));
         Assert.Equal(0, Total(reserved));
+        _waitingQueue.Verify(q => q.ExtendPassAsync(It.IsAny<Guid>(), It.IsAny<DateTime>()), Times.Never);
     }
 
     [Fact]
