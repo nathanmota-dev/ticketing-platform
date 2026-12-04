@@ -96,6 +96,19 @@ public class RedisTicketLockServiceTests(RedisFixture redis) : IClassFixture<Red
         Assert.Equal(2, unavailable.GetMeasurementSnapshot().Sum(m => m.Value));
     }
 
+    [Fact]
+    public async Task TryAcquire_AnswersUnavailable_WhenRedisTimesOut()
+    {
+        using var unavailable = new MetricCollector<long>(_meterFactory, TicketingMetrics.MeterName, "ticketing.ticket_lock.unavailable");
+        var service = CreateService(TimingOutRedis.Create());
+
+        var result = await service.TryAcquireAsync([Guid.NewGuid()], NewOwner(), Hold);
+        await service.ReleaseAsync([Guid.NewGuid()], NewOwner());
+
+        Assert.Equal(TicketLockResult.Unavailable, result);
+        Assert.Equal(2, unavailable.GetMeasurementSnapshot().Sum(m => m.Value));
+    }
+
     // ---- Release ----
 
     [DockerFact]

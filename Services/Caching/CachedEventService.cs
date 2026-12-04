@@ -17,7 +17,7 @@ namespace ticketing_platform.Services.Caching;
 /// Only data that is the same for everyone is cached: a published or cancelled event's details, and pages of the
 /// public list. Every change to an event deletes its details and moves the list to a new version, so the old pages are
 /// never read again and expire on their own. Plain commands only (GET, SET with TTL, DEL, INCR), no scripts.
-/// Redis only speeds up reads: when it's down, every call goes to the database (fail open).
+/// Redis only speeds up reads: when it's down or times out, every call goes to the database (fail open).
 /// </summary>
 public sealed class CachedEventService(
     IEventService inner,
@@ -103,7 +103,7 @@ public sealed class CachedEventService(
 
             metrics.EventCacheMiss(List);
         }
-        catch (RedisException ex)
+        catch (Exception ex) when (ex is RedisException or RedisTimeoutException)
         {
             Unavailable(ex, List);
         }
@@ -160,7 +160,7 @@ public sealed class CachedEventService(
             var db = redis.GetDatabase();
             await Task.WhenAll(db.KeyDeleteAsync(KeyFor(id)), db.StringIncrementAsync(ListVersionKey));
         }
-        catch (RedisException ex)
+        catch (Exception ex) when (ex is RedisException or RedisTimeoutException)
         {
             Unavailable(ex, Invalidate);
         }
@@ -187,7 +187,7 @@ public sealed class CachedEventService(
 
             return (value, true);
         }
-        catch (RedisException ex)
+        catch (Exception ex) when (ex is RedisException or RedisTimeoutException)
         {
             Unavailable(ex, kind);
             return (null, false);
@@ -200,7 +200,7 @@ public sealed class CachedEventService(
         {
             await redis.GetDatabase().StringSetAsync(key, JsonSerializer.Serialize(value, JsonOptions), ttl);
         }
-        catch (RedisException ex)
+        catch (Exception ex) when (ex is RedisException or RedisTimeoutException)
         {
             Unavailable(ex, kind);
         }
@@ -209,7 +209,7 @@ public sealed class CachedEventService(
     private static T? Deserialize<T>(RedisValue value) where T : class =>
         value.IsNullOrEmpty ? null : JsonSerializer.Deserialize<T>(value.ToString(), JsonOptions);
 
-    private void Unavailable(RedisException ex, string kind)
+    private void Unavailable(Exception ex, string kind)
     {
         metrics.EventCacheUnavailable(kind);
         logger.LogWarning(ex, "Event cache unavailable ({Kind}); falling back to the database", kind);
