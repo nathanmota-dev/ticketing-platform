@@ -14,6 +14,7 @@ using ticketing_platform.Services.Locking;
 using ticketing_platform.Services.Payments;
 using ticketing_platform.Services.Security;
 using TicketingPlatform.Tests.Common;
+using ticketing_platform.Services.WaitingQueue;
 
 namespace TicketingPlatform.Tests.Integration;
 
@@ -114,13 +115,15 @@ public class RowLevelSecurityTests(PostgresFixture db) : IClassFixture<PostgresF
             new DatabaseOnlyLock(),
             Holds(context),
             _seatChanges,
+            new DisabledWaitingQueue(),
             Options.Create(new BookingSettings()),
             Clock(),
             Metrics,
             NullLogger<BookingService>.Instance);
 
     private PaymentService PaymentService(AppDbContext context, DbAccessContext access) =>
-        new(_provider, new PaymentRepository(context), new BookingRepository(context), Holds(context), access, Clock(),
+        new(_provider, new PaymentRepository(context), new BookingRepository(context), Holds(context), new DisabledWaitingQueue(),
+            access, Clock(),
             Metrics, NullLogger<PaymentService>.Instance);
 
     /// <summary>Reserve and checkout as the buyer, then the "paid" webhook as the API does it: all under RLS.</summary>

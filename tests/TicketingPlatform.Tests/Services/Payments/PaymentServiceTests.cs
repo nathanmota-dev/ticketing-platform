@@ -13,6 +13,7 @@ using ticketing_platform.Services.Payments;
 using ticketing_platform.Services.SeatChanges;
 using ticketing_platform.Services.Security;
 using TicketingPlatform.Tests.Common;
+using ticketing_platform.Services.WaitingQueue;
 
 namespace TicketingPlatform.Tests.Services.Payments;
 
@@ -35,6 +36,7 @@ public class PaymentServiceTests : IDisposable
     private readonly Mock<ITicketLockService> _ticketLock = new();
     private readonly Mock<IDbContextTransaction> _transaction = new();
     private readonly Mock<ISeatChangePublisher> _seatChanges = new();
+    private readonly Mock<IWaitingQueue> _waitingQueue = new();
     private readonly TestMeterFactory _meterFactory = new();
     private readonly DbAccessContext _dbAccess = new();
     private readonly PaymentService _service;
@@ -65,7 +67,7 @@ public class PaymentServiceTests : IDisposable
             _bookings.Object, _payments.Object, _provider.Object, _ticketLock.Object, _seatChanges.Object,
             metrics, NullLogger<BookingHolds>.Instance);
         _service = new PaymentService(
-            _provider.Object, _payments.Object, _bookings.Object, holds, _dbAccess, time.Object, metrics,
+            _provider.Object, _payments.Object, _bookings.Object, holds, _waitingQueue.Object, _dbAccess, time.Object, metrics,
             NullLogger<PaymentService>.Instance);
     }
 
@@ -396,6 +398,7 @@ public class PaymentServiceTests : IDisposable
         _ticketLock.Verify(l => l.ReleaseAsync(
             It.Is<IReadOnlyCollection<Guid>>(ids => ids.SequenceEqual(booking.Items.Select(i => i.TicketId))),
             new TicketLockOwner(booking.UserId, booking.Id)), Times.Once);
+        _waitingQueue.Verify(q => q.ReleaseAsync(booking.UserId), Times.Once);
         Assert.Equal(1, Total(succeeded));
         Assert.Equal(1, Total(confirmed));
     }
@@ -474,6 +477,7 @@ public class PaymentServiceTests : IDisposable
         VerifyNotConfirmed(booking);
         _transaction.Verify(t => t.DisposeAsync(), Times.Once);
         _ticketLock.Verify(l => l.ReleaseAsync(It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<TicketLockOwner>()), Times.Never);
+        _waitingQueue.Verify(q => q.ReleaseAsync(It.IsAny<Guid>()), Times.Never);
         _provider.Verify(p => p.RefundAsync(
             new RefundInput(payment.Id, ChargeId, payment.Amount), It.IsAny<CancellationToken>()), Times.Once);
         _payments.Verify(p => p.MarkRefundedAsync(payment.Id, Now.UtcDateTime, It.IsAny<CancellationToken>()), Times.Once);

@@ -17,6 +17,12 @@ public sealed class FeatureSettings
     /// </summary>
     public bool RabbitMq { get; init; }
 
+    /// <summary>
+    /// Puts the virtual waiting queue in Redis in front of the reserve: at most <c>WaitingQueue:MaxActiveBuyers</c>
+    /// users reserve at once, and the rest wait in line. Off, everyone is admitted.
+    /// </summary>
+    public bool WaitingQueue { get; init; }
+
     /// <summary>Reads the section, or every flag off without it.</summary>
     public static FeatureSettings From(IConfiguration configuration) =>
         configuration.GetSection(SectionName).Get<FeatureSettings>() ?? new FeatureSettings();

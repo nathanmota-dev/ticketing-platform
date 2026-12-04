@@ -16,6 +16,7 @@ using ticketing_platform.Services.Payments;
 using ticketing_platform.Services.SeatChanges;
 using ticketing_platform.Services.Security;
 using TicketingPlatform.Tests.Common;
+using ticketing_platform.Services.WaitingQueue;
 
 namespace TicketingPlatform.Tests.Integration;
 
@@ -122,6 +123,7 @@ public class BookingConcurrencyTests(PostgresFixture db, RedisFixture redis)
             ticketLock ?? new DatabaseOnlyLock(),
             Holds(context, ticketLock),
             _seatChanges,
+            new DisabledWaitingQueue(),
             Options.Create(new BookingSettings()),
             Clock(),
             Metrics,
@@ -133,6 +135,7 @@ public class BookingConcurrencyTests(PostgresFixture db, RedisFixture redis)
             new PaymentRepository(context),
             new BookingRepository(context),
             Holds(context),
+            new DisabledWaitingQueue(),
             new DbAccessContext(),
             Clock(),
             Metrics,

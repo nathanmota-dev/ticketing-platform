@@ -4,11 +4,12 @@ Duas proteções da API que não dependem da regra de negócio: um limite de req
 
 ## Rate limit por user
 
-O limite por IP fica no load balancer, e a API não o implementa. Na API existe um segundo limite, por user, só nas rotas sensíveis: hoje o `POST /api/bookings` (reserve). Quando a waiting queue existir, a rota de entrar na fila recebe o mesmo atributo, com uma política própria.
+O limite por IP fica no load balancer, e a API não o implementa. Na API existe um segundo limite, por user, só nas rotas sensíveis: a reserva e a entrada na fila virtual (ver [`fila-virtual.md`](fila-virtual.md)). O poll da posição na fila não tem limite por user, e fica só com o limite por IP.
 
 | Política | Rota | Padrão | Config |
 |---|---|---|---|
 | `reserve` | `POST /api/bookings` | 5 por minuto | `RateLimiting:Reserve:PermitLimit` e `WindowSeconds` |
+| `join-queue` | `POST /api/waiting-queue` | 10 por minuto | `RateLimiting:JoinQueue:PermitLimit` e `WindowSeconds` |
 
 - **Resposta:** passou do limite, a API responde `429 TooManyRequests` com o header `Retry-After` (segundos até a próxima janela). O request não chega à action: não lê o body e não toca no banco.
 - **Onde roda:** o atributo `[UserRateLimit(RateLimitPolicies.Reserve)]` (`Controllers/Filters/UserRateLimitAttribute.cs`) é um *resource filter*. Ele roda depois da autorização, então já sabe quem é o user, e antes do model binding. Um request com o body inválido também conta.

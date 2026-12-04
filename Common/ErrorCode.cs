@@ -129,6 +129,15 @@ public enum ErrorCode
     /// </summary>
     PaymentInProgress = 8004,
 
+    /// <summary>
+    /// The caller has no valid pass of the waiting queue: join it (<c>POST /api/waiting-queue</c>) and wait to be
+    /// admitted before reserving.
+    /// </summary>
+    WaitingQueuePassRequired = 10000,
+
+    /// <summary>The caller isn't in the waiting queue: never joined, left, or stopped polling and lost the place.</summary>
+    NotInWaitingQueue = 10001,
+
     /// <summary>An unexpected error happened on the server.</summary>
     InternalError = 9000
 }

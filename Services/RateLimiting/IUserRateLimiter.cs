@@ -24,7 +24,7 @@ public sealed record RateLimitResult(RateLimitOutcome Outcome, TimeSpan RetryAft
 }
 
 /// <summary>
-/// Limits how often one user calls a sensitive route (reserve, and joining the waiting queue when it exists). The
+/// Limits how often one user calls a sensitive route (reserve, joining the waiting queue). The
 /// counters are shared by every instance of the API, so the limit holds however many instances run.
 /// </summary>
 public interface IUserRateLimiter

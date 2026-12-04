@@ -28,7 +28,7 @@ Booleanos no config (`Features:*`, classe `FeatureSettings`), lidos no `Program.
 |---|---|---|
 | `Features:Cache` | `CachedEventService`, um decorator do `IEventService`, guarda no Redis os detalhes e a listagem pública de eventos (ver [`eventos-e-reservas.md`](eventos-e-reservas.md#cache-de-eventos)). TTLs em `EventCache:*` | O `EventService` lê direto do banco |
 | `Features:RabbitMq` | O publisher de mudança de assento usa a exchange *fanout* `seat-changes` do RabbitMQ (uma fila por instância, ver [`assentos-em-tempo-real.md`](assentos-em-tempo-real.md)). Com a próxima etapa, o consumer de *hold-expiry* vai expirar as bookings vencidas pela dead-letter exchange. Conexão na seção `RabbitMq` | O publisher fica em memória e entrega direto ao SSE da mesma instância, o que basta com uma instância só. A expiração do hold fica só lazy (a que já existe) |
-| `Features:WaitingQueue` | As rotas de compra exigem o passe de admissão da fila no Redis | As rotas de compra não passam pela fila |
+| `Features:WaitingQueue` | A reserva exige o passe da fila virtual no Redis: no máximo `WaitingQueue:MaxActiveBuyers` compradores ao mesmo tempo, e os outros esperam na fila (ver [`fila-virtual.md`](fila-virtual.md)) | Todo mundo é admitido, e a reserva não passa pela fila |
 
 ### Sem RabbitMQ
 
@@ -74,7 +74,7 @@ Os dois ambientes saem do mesmo código, e só mudam os planos, o número de dyn
 - [x] Flag `Features:Cache`, com o cache de eventos.
 - [x] Flag `Features:RabbitMq`, com os assentos em tempo real (fanout + SSE).
 - [ ] Consumer de *hold-expiry* atrás da mesma `Features:RabbitMq`.
-- [ ] Flag `Features:WaitingQueue`, junto com a feature.
+- [x] Flag `Features:WaitingQueue`, com a fila virtual.
 - [ ] Aplicar o contexto do RLS por transação, para a API poder usar a connection string *pooled* do Neon e o PgBouncer do `scale`.
 - [x] Terraform da borda (Cloudflare), validado com `terraform test` e simulado localmente com nginx (ver [`borda.md`](borda.md)).
 - [ ] Terraform com os perfis `demo` e `scale` (app, dynos e serviços de dados).

@@ -24,7 +24,7 @@ public interface IPaymentService
 
     /// <summary>
     /// Handles a webhook from the provider. A paid charge marks the payment succeeded, sells the booking's tickets and
-    /// confirms it, in one transaction; when the booking doesn't hold its tickets anymore (or the payment was
+    /// confirms it, in one transaction, then gives the buyer's place in the waiting queue to the next user; when the booking doesn't hold its tickets anymore (or the payment was
     /// cancelled), the charge is refunded and the payment marked refunded. A declined attempt records its error, and a
     /// cancelled charge cancels the payment. Events it doesn't handle, unknown charges and repeated deliveries succeed
     /// without changes, so the provider stops sending them. Fails with

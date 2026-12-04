@@ -34,6 +34,10 @@ public sealed class TicketingMetrics
     private readonly Counter<long> _seatChangesDelivered;
     private readonly Counter<long> _seatStreamResyncs;
     private readonly UpDownCounter<long> _seatStreamClients;
+    private readonly Counter<long> _waitingQueueJoined;
+    private readonly Counter<long> _waitingQueueAdmitted;
+    private readonly Counter<long> _waitingQueuePassRequired;
+    private readonly Counter<long> _waitingQueueUnavailable;
 
     public TicketingMetrics(IMeterFactory meterFactory)
     {
@@ -94,6 +98,15 @@ public sealed class TicketingMetrics
             "ticketing.seat_stream.resyncs", "{client}", "SSE clients told to reload the seat map, by reason.");
         _seatStreamClients = meter.CreateUpDownCounter<long>(
             "ticketing.seat_stream.clients", "{client}", "SSE clients connected to this instance's seat stream.");
+        _waitingQueueJoined = meter.CreateCounter<long>(
+            "ticketing.waiting_queue.joined", "{user}", "Users who joined the waiting queue (admitted at once or not).");
+        _waitingQueueAdmitted = meter.CreateCounter<long>(
+            "ticketing.waiting_queue.admitted", "{user}", "Users given a pass of the waiting queue.");
+        _waitingQueuePassRequired = meter.CreateCounter<long>(
+            "ticketing.waiting_queue.pass_required", "{request}", "Reserves refused because the user had no pass.");
+        _waitingQueueUnavailable = meter.CreateCounter<long>(
+            "ticketing.waiting_queue.unavailable", "{call}",
+            "Waiting queue calls that couldn't reach Redis (the user went on as admitted).");
     }
 
     public void BookingReserved(int ticketCount)
@@ -155,4 +168,12 @@ public sealed class TicketingMetrics
     public void SeatStreamSubscribed() => _seatStreamClients.Add(1);
 
     public void SeatStreamUnsubscribed() => _seatStreamClients.Add(-1);
+
+    public void WaitingQueueJoined() => _waitingQueueJoined.Add(1);
+
+    public void WaitingQueueAdmitted(long users) => _waitingQueueAdmitted.Add(users);
+
+    public void WaitingQueuePassRequired() => _waitingQueuePassRequired.Add(1);
+
+    public void WaitingQueueUnavailable() => _waitingQueueUnavailable.Add(1);
 }
