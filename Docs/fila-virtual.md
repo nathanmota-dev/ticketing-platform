@@ -37,7 +37,7 @@ sequenceDiagram
 
 ## Por que contar compradores e não conexões
 
-Uma conexão do pool fica ocupada só alguns milissegundos por query, enquanto o comprador fica minutos no fluxo. O número de conexões abertas oscila a cada request, e cada instância só vê o próprio pool. Por isso a fila conta os **compradores admitidos** no Redis, um número que todas as instâncias compartilham e que não oscila. O N (`WaitingQueue:MaxActiveBuyers`) é o quanto o banco aguenta: parta das conexões disponíveis (o pool do Npgsql tem 100 por instância por padrão) e ajuste com o teste de carga (k6), que mede quantos compradores simultâneos o primário sustenta.
+Uma conexão do pool fica ocupada só alguns milissegundos por query, enquanto o comprador fica minutos no fluxo. O número de conexões abertas oscila a cada request, e cada instância só vê o próprio pool. Por isso a fila conta os **compradores admitidos** no Redis, um número que todas as instâncias compartilham e que não oscila. O N (`WaitingQueue:MaxActiveBuyers`) é o quanto o banco aguenta: parta das conexões disponíveis (o pool do Npgsql tem 100 por instância por padrão) e ajuste com o teste de carga (k6), que mede quantos compradores simultâneos o primário sustenta. Na borda local, o primário chegou ao teto de ~158 compras/s com uns 50 compradores sem pausa. Como uma pessoa de verdade leva segundos entre um clique e outro, o padrão de 100 ficou seguro (ver [`teste-de-carga.md`](teste-de-carga.md)). Com várias instâncias, o pool de cada uma (`Database:MaxPoolSize`) também tem que caber no `max_connections` do PostgreSQL.
 
 ## Rotas
 

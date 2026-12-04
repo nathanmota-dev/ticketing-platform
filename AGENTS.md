@@ -16,6 +16,7 @@ Ticketing platform for events, in the style of Ticketmaster: search events, view
 - RabbitMQ (RabbitMQ.Client 7) for the real-time seat changes, behind `Features:RabbitMq`; Testcontainers (RabbitMQ) for its tests
 - Stripe (Stripe.net) for payments, behind `IPaymentProvider`; the Stripe CLI forwards webhooks in development
 - Edge: nginx locally (compose profile `edge`) and Terraform for Cloudflare (`infra/terraform/edge`, run through Docker by `check.sh`)
+- k6 for the load test (`infra/load`, compose profile `load`, run through Docker by `run.sh`); see `Docs/teste-de-carga.md`. The local edge sizes the Npgsql pool per replica (`Database:MaxPoolSize`, 30) so the replicas fit in PostgreSQL's `max_connections`
 
 ## Commands
 
@@ -30,6 +31,7 @@ dotnet test                          # tests
 docker compose --profile edge up -d --build  # edge: nginx at https://localhost:8443 in front of 3 API replicas
 infra/local/smoke-test.sh            # edge smoke test (TLS, balancing, cache, SSE, failover, scale, rate limit)
 infra/terraform/edge/check.sh        # Terraform fmt/validate/test in Docker (no Cloudflare account)
+infra/load/run.sh                    # k6 load test through the edge (reads, rush, buyers; ~12 min), numbers in README
 git config core.hooksPath .github/hooks  # enable pre-commit hook (once per clone)
 ```
 
