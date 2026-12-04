@@ -4,7 +4,8 @@
     "Port": 5432,
     "Name": "ticketing_platform",
     "Username": "ticketing",
-    "Password": "change-me"
+    "Password": "change-me",
+    "MaxPoolSize": 100
   },
   "Redis": {
     "Host": "localhost",

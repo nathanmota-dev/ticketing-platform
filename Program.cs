@@ -39,6 +39,11 @@ if (string.IsNullOrWhiteSpace(databaseSettings?.Host) ||
     throw new InvalidOperationException("Database settings are not configured.");
 }
 
+if (databaseSettings.MaxPoolSize < 1)
+{
+    throw new InvalidOperationException("Database:MaxPoolSize must be positive.");
+}
+
 // Row-level security on bookings, booking_items and payments: every connection of a request runs as the app role with
 // the caller (RowLevelSecurityInterceptor). Not at design time, so `dotnet ef` migrates as the owner. See Docs/rate-limit-e-rls.md.
 builder.Services.AddScoped<DbAccessContext>();
