@@ -145,6 +145,10 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             ev.Property(e => e.Description).HasMaxLength(5000);
             ev.Property(e => e.Category).HasMaxLength(50);
             ev.Property(e => e.Status).HasConversion<string>().HasMaxLength(20);
+            ev.Property(e => e.FlyerKey).HasMaxLength(Event.FlyerKeyMaxLength);
+
+            // Replacing a flyer deletes the old file, so two events can never share one.
+            ev.HasIndex(e => e.FlyerKey).IsUnique().HasFilter("flyer_key IS NOT NULL");
 
             // The public list filters published events by start date.
             ev.HasIndex(e => new { e.Status, e.StartsAt });

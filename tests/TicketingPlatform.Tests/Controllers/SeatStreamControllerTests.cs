@@ -61,6 +61,8 @@ public class SeatStreamControllerTests : IDisposable
                     State = "SP",
                     Country = "BR"
                 },
+                FlyerKey = null,
+                FlyerUrl = null,
                 CreatedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow
             }));

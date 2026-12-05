@@ -36,6 +36,13 @@ public sealed class CreateEventRequest : IValidatableObject
     /// <example>2027-03-15T23:30:00-03:00</example>
     public DateTimeOffset? EndsAt { get; init; }
 
+    /// <summary>
+    /// Optional. The <c>key</c> of a flyer the caller uploaded with <c>POST /api/uploads</c> (type <c>event_flyer</c>).
+    /// </summary>
+    /// <example>events/flyers/0197a1b2-0000-7000-8000-000000000000/0197a1b2-0000-7000-8000-000000000001.png</example>
+    [StringLength(Event.FlyerKeyMaxLength)]
+    public string? FlyerKey { get; init; }
+
     public IEnumerable<ValidationResult> Validate(ValidationContext validationContext) =>
         EventRequestRules.Validate(StartsAt, EndsAt);
 }
@@ -74,6 +81,14 @@ public sealed class UpdateEventRequest : IValidatableObject
     /// <example>2027-03-15T23:30:00-03:00</example>
     public DateTimeOffset? EndsAt { get; init; }
 
+    /// <summary>
+    /// The event's flyer: its current key to keep it, the <c>key</c> of a new one uploaded with <c>POST /api/uploads</c>
+    /// (type <c>event_flyer</c>) to replace it, or null to remove it. The replaced or removed file is deleted.
+    /// </summary>
+    /// <example>events/flyers/0197a1b2-0000-7000-8000-000000000000/0197a1b2-0000-7000-8000-000000000001.png</example>
+    [StringLength(Event.FlyerKeyMaxLength)]
+    public string? FlyerKey { get; init; }
+
     public IEnumerable<ValidationResult> Validate(ValidationContext validationContext) =>
         EventRequestRules.Validate(StartsAt, EndsAt);
 }
@@ -83,6 +98,7 @@ public sealed class UpdateEventRequest : IValidatableObject
 /// </summary>
 internal static class EventRequestRules
 {
+
     public static IEnumerable<ValidationResult> Validate(DateTimeOffset? startsAt, DateTimeOffset? endsAt)
     {
         // A missing startsAt is already reported by [Required].
@@ -197,8 +213,11 @@ public sealed class EventSummaryResponse
     public required Guid OrganizerId { get; init; }
     public required EventVenueResponse Venue { get; init; }
 
-    /// <summary>Needs <see cref="Event.Venue"/> loaded.</summary>
-    public static EventSummaryResponse From(Event ev) => new()
+    /// <summary>Public URL of the flyer, which never expires. Null when the event has none.</summary>
+    public required string? FlyerUrl { get; init; }
+
+    /// <summary>Needs <see cref="Event.Venue"/> loaded. <paramref name="flyerUrl"/> is the public URL of <see cref="Event.FlyerKey"/>.</summary>
+    public static EventSummaryResponse From(Event ev, string? flyerUrl) => new()
     {
         Id = ev.Id,
         Name = ev.Name,
@@ -207,7 +226,8 @@ public sealed class EventSummaryResponse
         EndsAt = ev.EndsAt,
         Status = ev.Status,
         OrganizerId = ev.OrganizerId,
-        Venue = EventVenueResponse.From(ev.Venue)
+        Venue = EventVenueResponse.From(ev.Venue),
+        FlyerUrl = flyerUrl
     };
 }
 
@@ -230,11 +250,20 @@ public sealed class EventResponse
     public required EventStatus Status { get; init; }
     public required Guid OrganizerId { get; init; }
     public required EventVenueResponse Venue { get; init; }
+
+    /// <summary>
+    /// Storage key of the flyer: send it back in <c>PUT /api/events/{id}</c> to keep the flyer. Null when the event has none.
+    /// </summary>
+    public required string? FlyerKey { get; init; }
+
+    /// <summary>Public URL of the flyer, which never expires. Null when the event has none.</summary>
+    public required string? FlyerUrl { get; init; }
+
     public required DateTime CreatedAt { get; init; }
     public required DateTime UpdatedAt { get; init; }
 
-    /// <summary>Needs <see cref="Event.Venue"/> loaded.</summary>
-    public static EventResponse From(Event ev) => new()
+    /// <summary>Needs <see cref="Event.Venue"/> loaded. <paramref name="flyerUrl"/> is the public URL of <see cref="Event.FlyerKey"/>.</summary>
+    public static EventResponse From(Event ev, string? flyerUrl) => new()
     {
         Id = ev.Id,
         Name = ev.Name,
@@ -245,6 +274,8 @@ public sealed class EventResponse
         Status = ev.Status,
         OrganizerId = ev.OrganizerId,
         Venue = EventVenueResponse.From(ev.Venue),
+        FlyerKey = ev.FlyerKey,
+        FlyerUrl = flyerUrl,
         CreatedAt = ev.CreatedAt,
         UpdatedAt = ev.UpdatedAt
     };

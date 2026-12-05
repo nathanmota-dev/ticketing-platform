@@ -59,6 +59,8 @@ public class CachedEventServiceTests(RedisFixture redis) : IClassFixture<RedisFi
             State = "SP",
             Country = "BR"
         },
+        FlyerKey = "events/flyers/0197a1b2-0000-7000-8000-000000000000/0197a1b2-0000-7000-8000-000000000001.png",
+        FlyerUrl = "https://pub.example.r2.dev/events/flyers/0197a1b2-0000-7000-8000-000000000000/0197a1b2-0000-7000-8000-000000000001.png",
         CreatedAt = new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc),
         UpdatedAt = new DateTime(2026, 12, 2, 0, 0, 0, DateTimeKind.Utc)
     };
@@ -74,7 +76,8 @@ public class CachedEventServiceTests(RedisFixture redis) : IClassFixture<RedisFi
             EndsAt = e.EndsAt,
             Status = e.Status,
             OrganizerId = e.OrganizerId,
-            Venue = e.Venue
+            Venue = e.Venue,
+            FlyerUrl = e.FlyerUrl
         }).ToList(),
         Page = 1,
         PageSize = 20,

@@ -138,6 +138,21 @@ public enum ErrorCode
     /// <summary>The caller isn't in the waiting queue: never joined, left, or stopped polling and lost the place.</summary>
     NotInWaitingQueue = 10001,
 
+    /// <summary>
+    /// The key of an upload (e.g. <c>flyerKey</c>) isn't a file the caller uploaded, wasn't sent yet, or isn't an
+    /// accepted image or size. Ask for a new upload URL with <c>POST /api/uploads</c> and send the file again.
+    /// </summary>
+    InvalidUpload = 11000,
+
+    /// <summary>The file storage couldn't be reached or failed. Nothing was changed; try again.</summary>
+    FileStorageUnavailable = 11001,
+
+    /// <summary>
+    /// This server has no file storage (the <c>Storage</c> section is missing or invalid), so it takes no uploads. The
+    /// rest of the API works.
+    /// </summary>
+    FileStorageNotConfigured = 11002,
+
     /// <summary>An unexpected error happened on the server.</summary>
     InternalError = 9000
 }

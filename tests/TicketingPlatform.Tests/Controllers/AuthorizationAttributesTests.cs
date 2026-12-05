@@ -89,6 +89,15 @@ public class AuthorizationAttributesTests
     }
 
     [Fact]
+    public void UploadUrls_NeedAdminOrOrganizer()
+    {
+        var authorize = typeof(UploadsController).GetMethod(nameof(UploadsController.Create))!.GetCustomAttribute<AuthorizeAttribute>();
+
+        Assert.NotNull(authorize);
+        Assert.Equal(AuthorizationPolicies.AdminOrOrganizer, authorize.Policy);
+    }
+
+    [Fact]
     public void BookingsController_NeedsLogin_ForEveryRoute()
     {
         Assert.NotNull(typeof(BookingsController).GetCustomAttribute<AuthorizeAttribute>());
