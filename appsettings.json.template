@@ -60,6 +60,15 @@
   "Tickets": {
     "MinPrice": 1.00
   },
+  "Storage": {
+    "ServiceUrl": "https://<account-id>.r2.cloudflarestorage.com",
+    "Region": "auto",
+    "AccessKeyId": "change-me",
+    "SecretAccessKey": "change-me",
+    "Bucket": "ticketing-dev",
+    "PublicBaseUrl": "https://pub-change-me.r2.dev",
+    "UploadUrlMinutes": 10
+  },
   "Stripe": {
     "PublishableKey": "pk_test_change-me",
     "SecretKey": "sk_test_change-me",

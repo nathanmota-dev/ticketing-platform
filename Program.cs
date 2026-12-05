@@ -21,6 +21,7 @@ using ticketing_platform.Services.Payments;
 using ticketing_platform.Services.RateLimiting;
 using ticketing_platform.Services.SeatChanges;
 using ticketing_platform.Services.Security;
+using ticketing_platform.Services.Storage;
 using ticketing_platform.Services.WaitingQueue;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -108,6 +109,10 @@ builder.Services.AddSeatChanges(builder.Configuration);
 // Proactive hold expiry: a waiting queue with a TTL and a dead-letter exchange in RabbitMQ when Features:RabbitMq is
 // on; only the lazy expiration otherwise. See Docs/expiracao-do-hold.md.
 builder.Services.AddHoldExpiry(builder.Configuration);
+
+// Uploads straight from the client to an S3-compatible bucket (Cloudflare R2; a dev bucket locally) with presigned URLs;
+// the files are read publicly, without expiry. Without the Storage section only the uploads fail. See Docs/uploads.md.
+builder.Services.AddFileStorage();
 
 // Events, with the public reads cached in Redis when Features:Cache is on. See Docs/deploy.md.
 builder.Services.AddEventService(builder.Configuration);

@@ -7,6 +7,9 @@ namespace ticketing_platform.Models;
 /// </summary>
 public class Event : BaseEntity
 {
+    /// <summary>Longest <see cref="FlyerKey"/>, in the column and in the requests.</summary>
+    public const int FlyerKeyMaxLength = 300;
+
     public Guid Id { get; set; } = Guid.CreateVersion7();
 
     /// <summary>The user (organizer or admin) who created the event.</summary>
@@ -30,4 +33,10 @@ public class Event : BaseEntity
     public DateTime? EndsAt { get; set; }
 
     public EventStatus Status { get; set; } = EventStatus.Draft;
+
+    /// <summary>
+    /// Storage key of the event's flyer (cover image), uploaded with <c>POST /api/uploads</c>. Null when it has none.
+    /// The public URL is built from it, so it never expires.
+    /// </summary>
+    public string? FlyerKey { get; set; }
 }

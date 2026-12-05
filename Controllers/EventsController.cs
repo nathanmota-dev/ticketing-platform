@@ -88,15 +88,21 @@ public sealed class EventsController(IEventService eventService) : ApiController
     /// <param name="request">Event data and the venue where it happens.</param>
     /// <param name="cancellationToken"></param>
     /// <response code="201">Event created. The <c>Location</c> header points to it.</response>
-    /// <response code="400">Invalid fields, such as a start date in the past (<c>InvalidParameters</c>), or the venue doesn't exist (<c>InvalidVenue</c>).</response>
+    /// <response code="400">Invalid fields, such as a start date in the past (<c>InvalidParameters</c>), the venue doesn't exist (<c>InvalidVenue</c>), or the flyer isn't one the caller uploaded, wasn't sent, or is too large (<c>InvalidUpload</c>).</response>
     /// <response code="401">Not logged in (<c>Unauthorized</c>).</response>
     /// <response code="403">The logged-in user isn't an admin or organizer (<c>Forbidden</c>).</response>
+    /// <response code="409">The flyer is already used by another event (<c>Conflict</c>).</response>
+    /// <response code="502">The file storage couldn't check the flyer; try again (<c>FileStorageUnavailable</c>).</response>
+    /// <response code="503">A flyer was sent and this server has no file storage configured (<c>FileStorageNotConfigured</c>).</response>
     [HttpPost]
     [Authorize(Policy = AuthorizationPolicies.AdminOrOrganizer)]
     [ProducesResponseType<EventResponse>(StatusCodes.Status201Created)]
     [ProducesResponseType<ErrorResponse>(StatusCodes.Status400BadRequest)]
     [ProducesResponseType<ErrorResponse>(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType<ErrorResponse>(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType<ErrorResponse>(StatusCodes.Status409Conflict)]
+    [ProducesResponseType<ErrorResponse>(StatusCodes.Status502BadGateway)]
+    [ProducesResponseType<ErrorResponse>(StatusCodes.Status503ServiceUnavailable)]
     public async Task<ActionResult<EventResponse>> Create(
         [FromBody] CreateEventRequest request, CancellationToken cancellationToken)
     {
@@ -110,17 +116,20 @@ public sealed class EventsController(IEventService eventService) : ApiController
     }
 
     /// <summary>
-    /// Replaces an event's data, including its venue. Works on draft and published events, not on cancelled ones.
+    /// Replaces an event's data, including its venue and flyer. Works on draft and published events, not on cancelled ones.
+    /// Send the current <c>flyerKey</c> to keep the flyer, a new one to replace it, or null to remove it; the old file is deleted.
     /// </summary>
     /// <param name="id">Event id.</param>
     /// <param name="request">New event data.</param>
     /// <param name="cancellationToken"></param>
     /// <response code="200">The updated event.</response>
-    /// <response code="400">Invalid fields (<c>InvalidParameters</c>), or the venue doesn't exist (<c>InvalidVenue</c>).</response>
+    /// <response code="400">Invalid fields (<c>InvalidParameters</c>), the venue doesn't exist (<c>InvalidVenue</c>), or the new flyer isn't one the caller uploaded, wasn't sent, or is too large (<c>InvalidUpload</c>).</response>
     /// <response code="401">Not logged in (<c>Unauthorized</c>).</response>
     /// <response code="403">Not an admin, or an organizer who didn't create the event (<c>Forbidden</c>).</response>
     /// <response code="404">No event with this id (<c>EventNotFound</c>).</response>
-    /// <response code="409">The event is cancelled (<c>InvalidEventStatus</c>), or the venue changed and the event already has tickets (<c>EventHasTickets</c>).</response>
+    /// <response code="409">The event is cancelled (<c>InvalidEventStatus</c>), the venue changed and the event already has tickets (<c>EventHasTickets</c>), or the flyer is already used by another event (<c>Conflict</c>).</response>
+    /// <response code="502">The file storage couldn't check the new flyer; try again (<c>FileStorageUnavailable</c>).</response>
+    /// <response code="503">A flyer was sent and this server has no file storage configured (<c>FileStorageNotConfigured</c>).</response>
     [HttpPut("{id:guid}")]
     [Authorize(Policy = AuthorizationPolicies.AdminOrOrganizer)]
     [ProducesResponseType<EventResponse>(StatusCodes.Status200OK)]
@@ -129,6 +138,8 @@ public sealed class EventsController(IEventService eventService) : ApiController
     [ProducesResponseType<ErrorResponse>(StatusCodes.Status403Forbidden)]
     [ProducesResponseType<ErrorResponse>(StatusCodes.Status404NotFound)]
     [ProducesResponseType<ErrorResponse>(StatusCodes.Status409Conflict)]
+    [ProducesResponseType<ErrorResponse>(StatusCodes.Status502BadGateway)]
+    [ProducesResponseType<ErrorResponse>(StatusCodes.Status503ServiceUnavailable)]
     public async Task<ActionResult<EventResponse>> Update(
         Guid id, [FromBody] UpdateEventRequest request, CancellationToken cancellationToken)
     {

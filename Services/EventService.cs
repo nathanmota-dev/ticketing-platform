@@ -3,6 +3,7 @@ using ticketing_platform.DTOs;
 using ticketing_platform.Models;
 using ticketing_platform.Repositories;
 using ticketing_platform.Services.Security;
+using ticketing_platform.Services.Storage;
 
 namespace ticketing_platform.Services;
 
@@ -10,6 +11,8 @@ public sealed class EventService(
     IEventRepository eventRepository,
     IVenueRepository venueRepository,
     ITicketRepository ticketRepository,
+    IFileAttacher fileAttacher,
+    IFileUrls fileUrls,
     TimeProvider timeProvider,
     ILogger<EventService> logger) : IEventService
 {
@@ -24,7 +27,7 @@ public sealed class EventService(
             return ServiceResult<EventResponse>.Failure(ErrorCode.EventNotFound);
         }
 
-        return ServiceResult<EventResponse>.Success(EventResponse.From(ev));
+        return ServiceResult<EventResponse>.Success(ToResponse(ev));
     }
 
     public async Task<ServiceResult<PagedResponse<EventSummaryResponse>>> ListAsync(
@@ -59,6 +62,12 @@ public sealed class EventService(
             return ServiceResult<EventResponse>.Failure(ErrorCode.InvalidVenue);
         }
 
+        var flyer = await fileAttacher.AttachAsync(null, request.FlyerKey, caller, cancellationToken);
+        if (!flyer.IsSuccess)
+        {
+            return ServiceResult<EventResponse>.Failure(flyer.Error!.Value);
+        }
+
         var ev = new Event
         {
             OrganizerId = caller.UserId,
@@ -69,15 +78,18 @@ public sealed class EventService(
             Category = request.Category.Trim(),
             StartsAt = request.StartsAt!.Value.UtcDateTime,
             EndsAt = request.EndsAt?.UtcDateTime,
-            Status = EventStatus.Draft
+            Status = EventStatus.Draft,
+            FlyerKey = flyer.Data!.Key
         };
 
         eventRepository.Add(ev);
         await eventRepository.SaveChangesAsync(cancellationToken);
 
+        await flyer.Data.CommitAsync();
+
         logger.LogInformation("Event {EventId} created by user {UserId}", ev.Id, caller.UserId);
 
-        return ServiceResult<EventResponse>.Success(EventResponse.From(ev));
+        return ServiceResult<EventResponse>.Success(ToResponse(ev));
     }
 
     public async Task<ServiceResult<EventResponse>> UpdateAsync(
@@ -92,6 +104,13 @@ public sealed class EventService(
         if (ev.Status == EventStatus.Cancelled)
         {
             return ServiceResult<EventResponse>.Failure(ErrorCode.InvalidEventStatus);
+        }
+
+        // Sending the current key keeps the flyer; a new one is checked, and null removes it.
+        var flyer = await fileAttacher.AttachAsync(ev.FlyerKey, request.FlyerKey, caller, cancellationToken);
+        if (!flyer.IsSuccess)
+        {
+            return ServiceResult<EventResponse>.Failure(flyer.Error!.Value);
         }
 
         if (request.VenueId!.Value != ev.VenueId)
@@ -118,11 +137,14 @@ public sealed class EventService(
         ev.StartsAt = request.StartsAt!.Value.UtcDateTime;
         ev.EndsAt = request.EndsAt?.UtcDateTime;
 
+        ev.FlyerKey = flyer.Data!.Key;
+
         await eventRepository.SaveChangesAsync(cancellationToken);
+        await flyer.Data.CommitAsync();
 
         logger.LogInformation("Event {EventId} updated by user {UserId}", ev.Id, caller.UserId);
 
-        return ServiceResult<EventResponse>.Success(EventResponse.From(ev));
+        return ServiceResult<EventResponse>.Success(ToResponse(ev));
     }
 
     public async Task<ServiceResult> DeleteAsync(Guid id, CurrentUser caller, CancellationToken cancellationToken = default)
@@ -142,8 +164,12 @@ public sealed class EventService(
         // venue's sections and stop them from being edited.
         await ticketRepository.DeleteForEventAsync(ev.Id, cancellationToken);
 
+        // A draft was never public, so nobody links to its flyer.
+        var flyer = fileAttacher.Detach(ev.FlyerKey);
+        ev.FlyerKey = flyer.Key;
         ev.IsDeleted = true;
         await eventRepository.SaveChangesAsync(cancellationToken);
+        await flyer.CommitAsync();
 
         logger.LogInformation("Event {EventId} deleted by user {UserId}", ev.Id, caller.UserId);
 
@@ -179,7 +205,7 @@ public sealed class EventService(
 
         logger.LogInformation("Event {EventId} published by user {UserId}", ev.Id, caller.UserId);
 
-        return ServiceResult<EventResponse>.Success(EventResponse.From(ev));
+        return ServiceResult<EventResponse>.Success(ToResponse(ev));
     }
 
     public async Task<ServiceResult<EventResponse>> CancelAsync(
@@ -202,7 +228,7 @@ public sealed class EventService(
 
         logger.LogInformation("Event {EventId} cancelled by user {UserId}", ev.Id, caller.UserId);
 
-        return ServiceResult<EventResponse>.Success(EventResponse.From(ev));
+        return ServiceResult<EventResponse>.Success(ToResponse(ev));
     }
 
     private DateTime Now => timeProvider.GetUtcNow().UtcDateTime;
@@ -227,9 +253,13 @@ public sealed class EventService(
     private static string? NormalizeDescription(string? description) =>
         string.IsNullOrWhiteSpace(description) ? null : description.Trim();
 
-    private static PagedResponse<EventSummaryResponse> ToPage(IReadOnlyList<Event> events, int total, int page, int pageSize) => new()
+    private string? FlyerUrl(Event ev) => fileUrls.GetPublicUrl(ev.FlyerKey);
+
+    private EventResponse ToResponse(Event ev) => EventResponse.From(ev, FlyerUrl(ev));
+
+    private PagedResponse<EventSummaryResponse> ToPage(IReadOnlyList<Event> events, int total, int page, int pageSize) => new()
     {
-        Items = events.Select(EventSummaryResponse.From).ToList(),
+        Items = events.Select(ev => EventSummaryResponse.From(ev, FlyerUrl(ev))).ToList(),
         Page = page,
         PageSize = pageSize,
         Total = total

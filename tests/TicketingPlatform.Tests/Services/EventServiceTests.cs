@@ -6,6 +6,7 @@ using ticketing_platform.Models;
 using ticketing_platform.Repositories;
 using ticketing_platform.Services;
 using ticketing_platform.Services.Security;
+using ticketing_platform.Services.Storage;
 
 namespace TicketingPlatform.Tests.Services;
 
@@ -20,14 +21,34 @@ public class EventServiceTests
     private readonly Mock<IEventRepository> _events = new();
     private readonly Mock<IVenueRepository> _venues = new();
     private readonly Mock<ITicketRepository> _tickets = new();
+    private readonly Mock<IFileAttacher> _flyers = new();
+    private readonly Mock<IFileUrls> _fileUrls = new();
+    private readonly List<string> _calls = [];
     private readonly EventService _service;
+
+    private const string OldFlyer = "uploads/owner/old.png";
+    private const string NewFlyer = "uploads/owner/new.png";
 
     public EventServiceTests()
     {
         var time = new Mock<TimeProvider>();
         time.Setup(t => t.GetUtcNow()).Returns(Now);
 
-        _service = new EventService(_events.Object, _venues.Object, _tickets.Object, time.Object, NullLogger<EventService>.Instance);
+        _fileUrls
+            .Setup(u => u.GetPublicUrl(It.IsAny<string?>()))
+            .Returns<string?>(key => key is null ? null : $"https://files.example.com/{key}");
+
+        // By default the attacher accepts the key it gets; the rules are in FileAttacherTests.
+        _flyers
+            .Setup(f => f.AttachAsync(It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CurrentUser>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string? _, string? newKey, CurrentUser _, CancellationToken _) =>
+                ServiceResult<FileAttachment>.Success(Attachment(newKey)));
+        _flyers.Setup(f => f.Detach(It.IsAny<string?>())).Returns(() => Attachment(null));
+        _events.Setup(e => e.SaveChangesAsync(It.IsAny<CancellationToken>())).Callback(() => _calls.Add("save"));
+
+        _service = new EventService(
+            _events.Object, _venues.Object, _tickets.Object, _flyers.Object, _fileUrls.Object, time.Object,
+            NullLogger<EventService>.Instance);
     }
 
     private static Venue NewVenue(string name = "Allianz Parque") => new()
@@ -63,6 +84,20 @@ public class EventServiceTests
 
     private void GivenTickets(Event ev, bool hasTickets = true) =>
         _tickets.Setup(t => t.EventHasTicketsAsync(ev.Id, It.IsAny<CancellationToken>())).ReturnsAsync(hasTickets);
+
+    /// <summary>An attachment whose commit is recorded in <see cref="_calls"/>.</summary>
+    private FileAttachment Attachment(string? key) => new(key, () =>
+    {
+        _calls.Add("commit");
+        return Task.CompletedTask;
+    });
+
+    private void GivenFlyerRefused(string? currentKey, string newKey, ErrorCode error) =>
+        _flyers
+            .Setup(f => f.AttachAsync(currentKey, newKey, It.IsAny<CurrentUser>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(ServiceResult<FileAttachment>.Failure(error));
+
+    private void VerifyNothingCommitted() => Assert.DoesNotContain("commit", _calls);
 
     private void VerifySaved(Func<Times> times) =>
         _events.Verify(e => e.SaveChangesAsync(It.IsAny<CancellationToken>()), times);
@@ -231,10 +266,80 @@ public class EventServiceTests
         VerifySaved(Times.Never);
     }
 
+    [Fact]
+    public async Task Create_SavesTheAttachedFlyer_AndReturnsItsPublicUrl()
+    {
+        var venue = NewVenue();
+        GivenVenue(venue);
+        Event? added = null;
+        _events.Setup(e => e.Add(It.IsAny<Event>())).Callback<Event>(e => added = e);
+
+        var request = new CreateEventRequest
+        {
+            Name = "Show",
+            Category = "show",
+            VenueId = venue.Id,
+            StartsAt = Now.AddDays(10),
+            FlyerKey = NewFlyer
+        };
+
+        var result = await _service.CreateAsync(Owner, request);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(NewFlyer, added!.FlyerKey);
+        Assert.Equal(NewFlyer, result.Data!.FlyerKey);
+        Assert.Equal($"https://files.example.com/{NewFlyer}", result.Data.FlyerUrl);
+        _flyers.Verify(f => f.AttachAsync(null, NewFlyer, Owner, It.IsAny<CancellationToken>()), Times.Once);
+        Assert.Equal(["save", "commit"], _calls);
+    }
+
+    [Fact]
+    public async Task Create_HasNoFlyer_WhenNoKeyIsSent()
+    {
+        var venue = NewVenue();
+        GivenVenue(venue);
+
+        var request = new CreateEventRequest { Name = "Show", Category = "show", VenueId = venue.Id, StartsAt = Now.AddDays(10) };
+
+        var result = await _service.CreateAsync(Owner, request);
+
+        Assert.True(result.IsSuccess);
+        Assert.Null(result.Data!.FlyerKey);
+        Assert.Null(result.Data.FlyerUrl);
+    }
+
+    [Theory]
+    [InlineData(ErrorCode.InvalidUpload)]
+    [InlineData(ErrorCode.FileStorageUnavailable)]
+    [InlineData(ErrorCode.FileStorageNotConfigured)]
+    public async Task Create_FailsWithTheUploadError_AndDoesNotSave_WhenTheFlyerIsRefused(ErrorCode error)
+    {
+        var venue = NewVenue();
+        GivenVenue(venue);
+        GivenFlyerRefused(null, NewFlyer, error);
+
+        var request = new CreateEventRequest
+        {
+            Name = "Show",
+            Category = "show",
+            VenueId = venue.Id,
+            StartsAt = Now.AddDays(10),
+            FlyerKey = NewFlyer
+        };
+
+        var result = await _service.CreateAsync(Owner, request);
+
+        Assert.Equal(error, result.Error);
+        _events.Verify(e => e.Add(It.IsAny<Event>()), Times.Never);
+        VerifySaved(Times.Never);
+        VerifyNothingCommitted();
+    }
+
     // ---- Update ----
 
-    private static UpdateEventRequest UpdateRequest(Guid venueId) => new()
+    private static UpdateEventRequest UpdateRequest(Guid venueId, string? flyerKey = null) => new()
     {
+        FlyerKey = flyerKey,
         Name = "Novo Nome",
         Description = " Nova descrição ",
         Category = "theater",
@@ -353,6 +458,73 @@ public class EventServiceTests
         VerifySaved(Times.Never);
     }
 
+    [Fact]
+    public async Task Update_StoresTheAttachedFlyer_AndCommitsAfterTheSave()
+    {
+        var ev = ExistingEvent();
+        ev.FlyerKey = OldFlyer;
+        GivenEvent(ev);
+
+        var result = await _service.UpdateAsync(ev.Id, Owner, UpdateRequest(ev.VenueId, NewFlyer));
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(NewFlyer, ev.FlyerKey);
+        Assert.Equal($"https://files.example.com/{NewFlyer}", result.Data!.FlyerUrl);
+        _flyers.Verify(f => f.AttachAsync(OldFlyer, NewFlyer, Owner, It.IsAny<CancellationToken>()), Times.Once);
+        Assert.Equal(["save", "commit"], _calls);
+    }
+
+    [Fact]
+    public async Task Update_RemovesTheFlyer_WhenTheKeyIsNull()
+    {
+        var ev = ExistingEvent();
+        ev.FlyerKey = OldFlyer;
+        GivenEvent(ev);
+
+        var result = await _service.UpdateAsync(ev.Id, Owner, UpdateRequest(ev.VenueId));
+
+        Assert.True(result.IsSuccess);
+        Assert.Null(ev.FlyerKey);
+        Assert.Null(result.Data!.FlyerUrl);
+        _flyers.Verify(f => f.AttachAsync(OldFlyer, null, Owner, It.IsAny<CancellationToken>()), Times.Once);
+        Assert.Equal(["save", "commit"], _calls);
+    }
+
+    [Theory]
+    [InlineData(ErrorCode.InvalidUpload)]
+    [InlineData(ErrorCode.FileStorageUnavailable)]
+    [InlineData(ErrorCode.FileStorageNotConfigured)]
+    public async Task Update_FailsWithTheUploadError_AndKeepsTheOldFlyer_WhenTheNewOneIsRefused(ErrorCode error)
+    {
+        var ev = ExistingEvent();
+        ev.FlyerKey = OldFlyer;
+        GivenEvent(ev);
+        GivenFlyerRefused(OldFlyer, NewFlyer, error);
+
+        var result = await _service.UpdateAsync(ev.Id, Owner, UpdateRequest(ev.VenueId, NewFlyer));
+
+        Assert.Equal(error, result.Error);
+        Assert.Equal(OldFlyer, ev.FlyerKey);
+        VerifySaved(Times.Never);
+        VerifyNothingCommitted();
+    }
+
+    [Fact]
+    public async Task Update_DoesNotCommitTheFlyer_WhenTheSaveFails()
+    {
+        var ev = ExistingEvent();
+        ev.FlyerKey = OldFlyer;
+        GivenEvent(ev);
+        _events
+            .Setup(e => e.SaveChangesAsync(It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("save failed"));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => _service.UpdateAsync(ev.Id, Owner, UpdateRequest(ev.VenueId, NewFlyer)));
+
+        VerifyNothingCommitted();
+    }
+
     // ---- Delete ----
 
     [Fact]
@@ -369,6 +541,21 @@ public class EventServiceTests
         VerifySaved(Times.Once);
     }
 
+    [Fact]
+    public async Task Delete_DetachesTheFlyerOfTheDraft_AndCommitsAfterTheSave()
+    {
+        var ev = ExistingEvent(EventStatus.Draft);
+        ev.FlyerKey = OldFlyer;
+        GivenEvent(ev);
+
+        var result = await _service.DeleteAsync(ev.Id, Owner);
+
+        Assert.True(result.IsSuccess);
+        Assert.Null(ev.FlyerKey);
+        _flyers.Verify(f => f.Detach(OldFlyer), Times.Once);
+        Assert.Equal(["save", "commit"], _calls);
+    }
+
     [Theory]
     [InlineData(EventStatus.Published)]
     [InlineData(EventStatus.Cancelled)]
@@ -383,6 +570,7 @@ public class EventServiceTests
         Assert.False(ev.IsDeleted);
         _tickets.Verify(t => t.DeleteForEventAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
         VerifySaved(Times.Never);
+        VerifyNothingCommitted();
     }
 
     [Fact]

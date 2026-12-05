@@ -9,6 +9,7 @@ using ticketing_platform.Common.Telemetry;
 using ticketing_platform.Repositories;
 using ticketing_platform.Services;
 using ticketing_platform.Services.Caching;
+using ticketing_platform.Services.Storage;
 using TicketingPlatform.Tests.Common;
 
 namespace TicketingPlatform.Tests.Services;
@@ -28,6 +29,8 @@ public class EventCacheServiceCollectionExtensionsTests
         services.AddSingleton(Mock.Of<IEventRepository>());
         services.AddSingleton(Mock.Of<IVenueRepository>());
         services.AddSingleton(Mock.Of<ITicketRepository>());
+        services.AddSingleton(Mock.Of<IFileAttacher>());
+        services.AddSingleton(Mock.Of<IFileUrls>());
         services.AddSingleton(TimeProvider.System);
         services.AddSingleton(Mock.Of<IConnectionMultiplexer>());
         services.AddSingleton<System.Diagnostics.Metrics.IMeterFactory, TestMeterFactory>();

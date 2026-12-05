@@ -155,6 +155,11 @@ namespace ticketing_platform.Data.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("ends_at");
 
+                    b.Property<string>("FlyerKey")
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)")
+                        .HasColumnName("flyer_key");
+
                     b.Property<bool>("IsDeleted")
                         .HasColumnType("boolean")
                         .HasColumnName("is_deleted");
@@ -192,6 +197,11 @@ namespace ticketing_platform.Data.Migrations
 
                     b.HasIndex("Category")
                         .HasDatabaseName("ix_events_category");
+
+                    b.HasIndex("FlyerKey")
+                        .IsUnique()
+                        .HasDatabaseName("ix_events_flyer_key")
+                        .HasFilter("flyer_key IS NOT NULL");
 
                     b.HasIndex("OrganizerId")
                         .HasDatabaseName("ix_events_organizer_id");

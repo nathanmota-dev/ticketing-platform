@@ -24,20 +24,27 @@ public interface IEventService
     Task<ServiceResult<PagedResponse<EventSummaryResponse>>> ListMineAsync(
         CurrentUser caller, MyEventsQuery query, CancellationToken cancellationToken = default);
 
-    /// <summary>Creates a draft event organized by <paramref name="caller"/>. Fails with <see cref="ErrorCode.InvalidVenue"/>.</summary>
+    /// <summary>
+    /// Creates a draft event organized by <paramref name="caller"/>, with the flyer they uploaded when a key is sent.
+    /// Fails with <see cref="ErrorCode.InvalidVenue"/>, <see cref="ErrorCode.InvalidUpload"/>,
+    /// <see cref="ErrorCode.FileStorageUnavailable"/> or <see cref="ErrorCode.FileStorageNotConfigured"/>.
+    /// </summary>
     Task<ServiceResult<EventResponse>> CreateAsync(
         CurrentUser caller, CreateEventRequest request, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Replaces the event data. Not allowed once it's cancelled, and the venue can't change once it has tickets.
+    /// Replaces the event data. Not allowed once it's cancelled, and the venue can't change once it has tickets. A new
+    /// flyer key must be a flyer the caller uploaded; the replaced or removed flyer is deleted after the save.
     /// Fails with <see cref="ErrorCode.EventNotFound"/>, <see cref="ErrorCode.Forbidden"/>,
-    /// <see cref="ErrorCode.InvalidEventStatus"/>, <see cref="ErrorCode.EventHasTickets"/> or <see cref="ErrorCode.InvalidVenue"/>.
+    /// <see cref="ErrorCode.InvalidEventStatus"/>, <see cref="ErrorCode.InvalidUpload"/>,
+    /// <see cref="ErrorCode.FileStorageUnavailable"/>, <see cref="ErrorCode.FileStorageNotConfigured"/>,
+    /// <see cref="ErrorCode.EventHasTickets"/> or <see cref="ErrorCode.InvalidVenue"/>.
     /// </summary>
     Task<ServiceResult<EventResponse>> UpdateAsync(
         Guid id, CurrentUser caller, UpdateEventRequest request, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Soft deletes a draft event and removes its tickets. A published event is cancelled instead.
+    /// Soft deletes a draft event and removes its tickets and flyer. A published event is cancelled instead.
     /// Fails with <see cref="ErrorCode.EventNotFound"/>, <see cref="ErrorCode.Forbidden"/> or <see cref="ErrorCode.InvalidEventStatus"/>.
     /// </summary>
     Task<ServiceResult> DeleteAsync(Guid id, CurrentUser caller, CancellationToken cancellationToken = default);
