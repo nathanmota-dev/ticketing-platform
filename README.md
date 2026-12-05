@@ -9,6 +9,7 @@ Plataforma de venda de ingressos para eventos, no estilo do Ticketmaster: busca 
 - Framework Core
 - Redis
 - Stripe
+- Cloudflare R2 (uploads, API do S3)
 - OpenTelemetry + Grafana
 - xUnit com Testcontainers
 - RabbitMQ
@@ -25,12 +26,13 @@ flowchart LR
     CDN["CDN<br/>static assets<br/>seat layouts"]
     LB["Load balancer<br/>reverse proxy<br/>rate limiting by IP"]
     Queue["Virtual waiting queue (in the API)<br/>max N active buyers"]
-    App["API .NET<br/>N instances<br/><br/>auth and rate limiting<br/>events and search<br/>bookings"]
+    App["API .NET<br/>N instances<br/><br/>auth and rate limiting<br/>events and search<br/>bookings<br/>uploads"]
     DB[("PostgreSQL primary<br/>source of truth")]
     Lock[("Redis<br/>ticket lock<br/>waiting queue")]
     Cache[("Redis<br/>event cache")]
     MQ{{"RabbitMQ"}}
     Stripe["Stripe"]
+    R2[("Cloudflare R2<br/>event flyers")]
     SSE["SSE (in the API)<br/>seat changes"]
     Workers["Consumers (in the API)<br/>hold expiry"]
 
@@ -42,6 +44,8 @@ flowchart LR
     App --> Lock
     App -->|"read cache"| Cache
     App <-->|"PaymentIntent<br/>webhook"| Stripe
+    App -->|"presigned URL<br/>check, delete"| R2
+    Client -->|"PUT flyer<br/>GET public URL"| R2
     App -->|"publish"| MQ
     MQ -->|"seat-changes"| SSE
     MQ -->|"hold-expiry"| Workers
@@ -105,6 +109,7 @@ Os números estão em [Resultados do teste de carga](#resultados-do-teste-de-car
 - **Reservas:** reserva de assento marcado ou de pista por quantidade, com hold de 10 minutos e update condicional (`SKIP LOCKED`), então dois users nunca levam o mesmo ingresso. Cancelamento e "minhas compras".
 - **Ticket lock no Redis:** quem perde a disputa por um assento recebe `409` antes de chegar ao PostgreSQL. Se o Redis cair, o banco continua decidindo.
 - **Pagamento com Stripe:** checkout com PaymentIntent (cartão e Pix), webhook assinado que confirma a booking, recusa, cancelamento e estorno do pagamento que chega atrasado.
+- **Upload de imagens (flyer do evento):** a API entrega uma URL pré-assinada, e o client manda a imagem direto para o Cloudflare R2, sem passar pela API. O evento guarda só a key e devolve uma URL pública que não expira, então ela cabe no cache e no CDN. Só imagem (JPEG, PNG ou WebP, até 10 MB). O módulo é global: um recurso novo injeta `IFileAttacher` e `IFileUrls` sem mudar nada no upload. Sem a seção `Storage`, só o upload responde `503` (ver [`Docs/uploads.md`](Docs/uploads.md)).
 - **Cache de eventos no Redis:** detalhes e listagem pública, ligado pela flag `Features:Cache`.
 - **Rate limit por user** na reserva e na entrada da fila, contado no Redis.
 - **Virtual waiting queue:** no máximo N compradores reservam ao mesmo tempo, para proteger as conexões do PostgreSQL. Enquanto há vaga, a pessoa é admitida na hora. Com a fila cheia, ela recebe a posição e é admitida quando alguém termina a compra, desiste ou deixa o passe vencer. A admissão roda num script Lua no Redis, ligada pela flag `Features:WaitingQueue` (ver [`Docs/fila-virtual.md`](Docs/fila-virtual.md)).
