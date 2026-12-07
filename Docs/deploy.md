@@ -49,6 +49,25 @@ O cache do CDN depende do `Cache-Control: public, max-age=0, s-maxage=N` que a A
 
 O router do Heroku corta uma resposta que não manda bytes por 55 s. O stream de assentos manda um `heartbeat` a cada 15 s sem mudança, então a conexão fica aberta. Cada client SSE segura uma conexão do dyno enquanto o mapa está aberto.
 
+## Deploy automático
+
+Todo push na `main` (merge de PR incluso) roda o CI e, com os testes e o Terraform verdes, o job `deploy` do [`ci.yml`](../.github/workflows/ci.yml):
+
+1. Lê as `Database__*` das config vars do app no Heroku e aplica as migrations pendentes no banco de produção. Se falhar, o deploy não acontece.
+2. Faz `git push` da `main` para o Heroku, que builda e sobe a release.
+
+PR e outras branches não fazem deploy. Para rodar de novo sem commit, use *Run workflow* na `main`.
+
+Configuração, uma vez só (cria um token do Heroku e grava no secret `HEROKU_API_KEY` do repo):
+
+```bash
+heroku authorizations:create -s write-protected -d "GitHub Actions" --short | gh secret set HEROKU_API_KEY
+```
+
+- **Deixe o *Automatic deploys* do painel do Heroku desligado.** Ele sobe o código por conta própria, sem esperar a migration.
+- **A migration roda com o código antigo ainda no ar.** Ela precisa ser compatível com ele: adicionar coluna é seguro; para remover ou renomear, suba antes o código que não usa mais a coluna.
+- **As config vars continuam manuais** (`heroku config:set`). Uma variável nova deve ir para o Heroku antes do merge do código que precisa dela.
+
 ## Decisões
 
 ### Neon, e não Supabase

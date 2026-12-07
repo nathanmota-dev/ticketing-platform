@@ -119,7 +119,7 @@ Os números estão em [Resultados do teste de carga](#resultados-do-teste-de-car
 - **Observabilidade:** traces, métricas e logs com OpenTelemetry, no Grafana (Tempo, Loki e Prometheus).
 - **Infra de borda:** CDN e load balancer simulados por um nginx na frente de N réplicas da API (TLS, cache das leituras públicas com o TTL que a API define, rate limit por IP e `least_conn` por causa do SSE), com smoke test. O IaC do Cloudflare (plano free) fica em Terraform, validado com `terraform test` (ver [`Docs/borda.md`](Docs/borda.md)).
 - **Teste de carga com k6:** leitura com e sem cache, abertura de vendas e compradores ao mesmo tempo, pela borda local (ver [`Docs/teste-de-carga.md`](Docs/teste-de-carga.md)).
-- **CI:** build, `dotnet format` e testes no GitHub Actions, e o mesmo no hook de pre-commit. O Terraform da borda passa por `fmt`, `validate` e `test` num job próprio.
+- **CI:** build, `dotnet format` e testes no GitHub Actions, e o mesmo no hook de pre-commit. O Terraform da borda passa por `fmt`, `validate` e `test` num job próprio. Na `main`, com tudo verde, o CI aplica as migrations e faz o deploy no Heroku (ver [`Docs/deploy.md`](Docs/deploy.md#deploy-automático)).
 
 ## Resultados do teste de carga
 

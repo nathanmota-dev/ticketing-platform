@@ -1,6 +1,7 @@
 # Same checks as the pre-commit hook (.github/hooks/pre-commit): format, build and tests.
 # One .NET job on purpose: restore and build dominate the time, so splitting would pay for them twice. The edge
 # Terraform has its own job, as it shares nothing with the .NET build.
+# On main, once both pass, the deploy job migrates the production database and deploys to Heroku (Docs/deploy.md).
 name: CI
 
 on:
@@ -13,10 +14,10 @@ on:
 permissions:
   contents: read
 
-# A new push to the same branch or PR cancels the run still in progress.
+# A new push to a PR cancels the run still in progress. On main it waits instead, so a deploy is never cut halfway.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   SOLUTION: ticketing-platform.slnx
@@ -91,3 +92,70 @@ jobs:
 
       - name: Test
         run: terraform test
+
+  # Needs the secret HEROKU_API_KEY. The database settings come from the app's own config vars, so they live in one place.
+  deploy:
+    name: Migrate and deploy (Heroku)
+    needs: [build-and-test, terraform]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      HEROKU_APP: ticketing-platform-app
+
+    steps:
+      # Full history: Heroku refuses a push from a shallow clone.
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', 'dotnet-tools.json') }}
+          restore-keys: nuget-${{ runner.os }}-
+
+      - name: Build
+        run: |
+          dotnet tool restore
+          dotnet build ticketing-platform.csproj --configuration Release
+
+      # Before the deploy, as the new code may need the new schema. A failure here stops the deploy.
+      - name: Apply migrations
+        env:
+          HEROKU_API_KEY: ${{ secrets.HEROKU_API_KEY }}
+        run: |
+          if [ -z "$HEROKU_API_KEY" ]; then
+            echo "::error::The secret HEROKU_API_KEY is not set (see Docs/deploy.md)."
+            exit 1
+          fi
+
+          config=$(curl --fail --silent --show-error \
+            --header "Accept: application/vnd.heroku+json; version=3" \
+            --header "Authorization: Bearer $HEROKU_API_KEY" \
+            "https://api.heroku.com/apps/$HEROKU_APP/config-vars")
+
+          for key in Host Port Name Username Password; do
+            value=$(jq --raw-output --exit-status ".Database__$key" <<< "$config")
+            case "$key" in Host|Username|Password) echo "::add-mask::$value" ;; esac
+            export "Database__$key=$value"
+          done
+
+          dotnet ef database update --project ticketing-platform.csproj --configuration Release --no-build
+
+      # No --force: re-running an old run can't roll production back. Nothing to push is a success.
+      - name: Deploy
+        env:
+          HEROKU_API_KEY: ${{ secrets.HEROKU_API_KEY }}
+        run: |
+          git -c credential.helper= \
+            -c credential.helper='!f() { echo username=heroku; echo "password=$HEROKU_API_KEY"; }; f' \
+            push "https://git.heroku.com/$HEROKU_APP.git" HEAD:refs/heads/main
