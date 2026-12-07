@@ -21,16 +21,23 @@ public sealed class AuthService(
     /// </summary>
     internal const string DummyPasswordHash = "$2a$12$FlvcXWsyhAh4b52h6ZJfMufncnG7dhd2oPfetNQSdg1UemOE5DJBW";
 
-    public Task<ServiceResult<UserResponse>> RegisterAsync(
-        RegisterRequest request, CancellationToken cancellationToken = default) =>
-        // The role is fixed here: public sign-up can never pick its own roles.
-        userService.CreateAsync(new CreateUserRequest
+    public async Task<ServiceResult<UserResponse>> RegisterAsync(
+        RegisterRequest request, CancellationToken cancellationToken = default)
+    {
+        // The request is already validated, but CreateAsync accepts any role: public sign-up must never create an admin.
+        if (request.Role is not (Role.Names.Customer or Role.Names.Organizer))
+        {
+            return ServiceResult<UserResponse>.Failure(ErrorCode.InvalidRoles);
+        }
+
+        return await userService.CreateAsync(new CreateUserRequest
         {
             Name = request.Name,
             Email = request.Email,
             Password = request.Password,
-            Roles = [Role.Names.Customer]
+            Roles = [request.Role]
         }, cancellationToken);
+    }
 
     public async Task<ServiceResult<LoginResult>> LoginAsync(
         LoginRequest request, string? ipAddress, string? userAgent, CancellationToken cancellationToken = default)

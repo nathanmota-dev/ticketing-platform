@@ -42,13 +42,13 @@ O `Program.cs` registra uma **fallback policy** que exige user logado. Toda rota
 
 ## Quem pode dar cada role
 
-- **Cadastro público** (`POST /api/auth/register`): sempre `customer`. O `RegisterRequest` não tem `roles`, e um `roles` mandado no body é ignorado.
-- **Admin** (`POST /api/users`): cria users com qualquer role.
-- **Admin** (`PUT /api/users/{id}/roles`): troca as roles de qualquer user. É a **única rota que altera roles**.
+- **Cadastro público** (`POST /api/auth/register`): a pessoa escolhe `customer` ou `organizer` no campo `role`, sem aprovação de admin. Sem o campo, a conta é `customer`. Qualquer outro valor, inclusive `admin`, devolve `400 InvalidParameters`.
+- **Admin** (`POST /api/users`): cria users com qualquer role. Só um admin dá a role `admin`, aqui ou na rota abaixo.
+- **Admin** (`PUT /api/users/{id}/roles`): troca as roles de qualquer user. É a **única rota que altera roles** de uma conta que já existe.
 - **O próprio user** (`PUT /api/auth/me`): muda nome, email e senha, mas não as roles. Para trocar a senha, precisa mandar a senha atual (`currentPassword`). Sem ela, ou com ela errada, a API devolve `400 InvalidCurrentPassword`.
 - **Admin** (`PUT /api/users/{id}`): muda nome, email e senha de qualquer user, sem pedir a senha atual. Também não mexe em roles.
 
-Como só admin chega às rotas que aceitam roles, o service não precisa checar quem está dando cada role. A ideia antiga de um `ErrorCode.RoleNotAllowed` foi descartada.
+Só admin chega às rotas que aceitam qualquer role, então o `UserService` não precisa checar quem está dando cada uma. No cadastro público, o `RegisterRequest` valida a role e o `AuthService` confere de novo antes de criar a conta. A ideia antiga de um `ErrorCode.RoleNotAllowed` foi descartada.
 
 ## Sempre existe pelo menos um admin
 
@@ -66,6 +66,5 @@ O cadastro público nunca cria admin, então o primeiro admin vai direto no banc
 ## Pendências
 
 - [ ] **Script do primeiro admin** para o deploy.
-- [ ] **`organizer`:** hoje só admin dá essa role. Falta decidir se existe um fluxo de "quero ser organizador" com aprovação.
 - [ ] **Auditoria:** preencher "quem criou/alterou" (`createdBy`/`updatedBy`) na `BaseEntity`.
 - [ ] **Admin revogando sessões de um user:** ver `Docs/autenticacao.md`.

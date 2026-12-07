@@ -45,7 +45,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"name\": \"Joao Lima\",\n  \"email\": \"{{customerEmail}}\",\n  \"password\": \"s3nha-forte\"\n}",
+              "raw": "{\n  \"name\": \"Joao Lima\",\n  \"email\": \"{{customerEmail}}\",\n  \"password\": \"s3nha-forte\",\n  \"role\": \"customer\"\n}",
               "options": {
                 "raw": {
                   "language": "json"

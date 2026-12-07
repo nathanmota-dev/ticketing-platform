@@ -3,7 +3,8 @@ using System.ComponentModel.DataAnnotations;
 namespace ticketing_platform.DTOs;
 
 /// <summary>
-/// Body of <c>POST /api/auth/register</c>. The account is always created with the <c>customer</c> role.
+/// Body of <c>POST /api/auth/register</c>. The user picks the <c>customer</c> or the <c>organizer</c> role;
+/// only an admin can give the <c>admin</c> role.
 /// </summary>
 public sealed class RegisterRequest
 {
@@ -19,6 +20,16 @@ public sealed class RegisterRequest
     /// <example>s3nha-forte</example>
     [Required, StringLength(72, MinimumLength = 8)]
     public string Password { get; init; } = string.Empty;
+
+    /// <summary>
+    /// <c>customer</c> (buys tickets) or <c>organizer</c> (creates and manages events).
+    /// Leave it out to sign up as a <c>customer</c>.
+    /// </summary>
+    /// <example>organizer</example>
+    [Required]
+    [AllowedValues(Models.Role.Names.Customer, Models.Role.Names.Organizer,
+        ErrorMessage = "The role must be 'customer' or 'organizer'.")]
+    public string Role { get; init; } = Models.Role.Names.Customer;
 }
 
 /// <summary>

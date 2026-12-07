@@ -10,8 +10,8 @@ namespace ticketing_platform.Services;
 public interface IAuthService
 {
     /// <summary>
-    /// Creates an account with the <c>customer</c> role. Doesn't log in.
-    /// Fails with <see cref="ErrorCode.EmailAlreadyInUse"/>.
+    /// Creates an account with the chosen role, <c>customer</c> or <c>organizer</c>. Doesn't log in.
+    /// Fails with <see cref="ErrorCode.EmailAlreadyInUse"/> or <see cref="ErrorCode.InvalidRoles"/> (any other role).
     /// </summary>
     Task<ServiceResult<UserResponse>> RegisterAsync(RegisterRequest request, CancellationToken cancellationToken = default);
 

@@ -10,7 +10,7 @@
 
 | Rota | Precisa de login | O que faz |
 |---|---|---|
-| `POST /api/auth/register` | não | Cria a conta **sempre como `customer`**. Não loga: chame o login em seguida. |
+| `POST /api/auth/register` | não | Cria a conta com a `role` escolhida: `customer` (default) ou `organizer`. Nunca `admin`. Não loga: chame o login em seguida. |
 | `POST /api/auth/login` | não | Confere email e senha, cria a sessão e devolve o cookie `ticketing.session`. |
 | `POST /api/auth/logout` | sim | Revoga a sessão no banco e apaga o cookie. |
 | `GET /api/auth/me` | sim | Devolve o user logado. |

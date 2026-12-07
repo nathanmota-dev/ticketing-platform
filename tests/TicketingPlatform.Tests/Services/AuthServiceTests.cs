@@ -50,7 +50,7 @@ public class AuthServiceTests
     // ---- Register ----
 
     [Fact]
-    public async Task Register_CreatesTheUserWithOnlyTheCustomerRole()
+    public async Task Register_CreatesACustomer_WhenNoRoleIsChosen()
     {
         CreateUserRequest? sent = null;
         _userService
@@ -71,6 +71,36 @@ public class AuthServiceTests
         Assert.Equal("maria@example.com", sent.Email);
         Assert.Equal("s3nha-forte", sent.Password);
         Assert.Equal([Role.Names.Customer], sent.Roles);
+    }
+
+    [Theory]
+    [InlineData(Role.Names.Customer)]
+    [InlineData(Role.Names.Organizer)]
+    public async Task Register_CreatesTheUserWithOnlyTheChosenRole(string role)
+    {
+        CreateUserRequest? sent = null;
+        _userService
+            .Setup(s => s.CreateAsync(It.IsAny<CreateUserRequest>(), It.IsAny<CancellationToken>()))
+            .Callback<CreateUserRequest, CancellationToken>((request, _) => sent = request)
+            .ReturnsAsync(ServiceResult<UserResponse>.Failure(ErrorCode.EmailAlreadyInUse));
+
+        await _service.RegisterAsync(new RegisterRequest { Role = role });
+
+        Assert.NotNull(sent);
+        Assert.Equal([role], sent.Roles);
+    }
+
+    [Theory]
+    [InlineData(Role.Names.Admin)]
+    [InlineData("ADMIN")]
+    [InlineData(" admin ")]
+    public async Task Register_FailsWithInvalidRoles_AndDoesNotCreate_ForAdmin(string role)
+    {
+        var result = await _service.RegisterAsync(new RegisterRequest { Role = role });
+
+        Assert.Equal(ErrorCode.InvalidRoles, result.Error);
+        _userService.Verify(
+            s => s.CreateAsync(It.IsAny<CreateUserRequest>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     // ---- Login ----

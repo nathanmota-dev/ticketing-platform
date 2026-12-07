@@ -17,12 +17,13 @@ namespace ticketing_platform.Controllers;
 public sealed class AuthController(IAuthService authService, IUserService userService) : ApiControllerBase
 {
     /// <summary>
-    /// Creates an account with the <c>customer</c> role. Doesn't log in: call <c>POST /api/auth/login</c> next.
+    /// Creates an account as a <c>customer</c> (default) or an <c>organizer</c>, with no admin approval.
+    /// Doesn't log in: call <c>POST /api/auth/login</c> next.
     /// </summary>
-    /// <param name="request">Name, email and password.</param>
+    /// <param name="request">Name, email, password and role.</param>
     /// <param name="cancellationToken"></param>
     /// <response code="201">Account created. The body is the new user.</response>
-    /// <response code="400">Invalid fields (<c>InvalidParameters</c>).</response>
+    /// <response code="400">Invalid fields, or a role other than <c>customer</c> and <c>organizer</c> (<c>InvalidParameters</c>).</response>
     /// <response code="409">Email already in use (<c>EmailAlreadyInUse</c>).</response>
     [HttpPost("register")]
     [AllowAnonymous]
