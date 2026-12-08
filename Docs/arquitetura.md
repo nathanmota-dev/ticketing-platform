@@ -1,6 +1,6 @@
 # Arquitetura
 
-O diagrama está no [README](../README.md#arquitetura). Aqui ficam as decisões por trás dele e o papel de cada componente.
+O diagrama está no [README](../README.md#architecture). Aqui ficam as decisões por trás dele e o papel de cada componente.
 
 ## Por que essa arquitetura
 
@@ -31,4 +31,4 @@ Assim, o pico vira dois problemas separados. A leitura cresce com mais cache, r�
 - **Banco:** o PostgreSQL primário recebe todas as escritas, com um PgBouncer na frente para que as instâncias da API não estourem o limite de conexões. A réplica de leitura atende as leituras públicas (página do evento, listagem e busca). O mapa de assentos de quem foi admitido na fila, as bookings e "minhas compras" leem do primário, porque a réplica pode estar alguns instantes atrasada. As tabelas privadas (bookings, itens e pagamentos) têm row-level security: cada user só vê as próprias linhas.
 - **Busca:** fica no PostgreSQL (índice trigram para a busca parcial por nome), sem Elasticsearch. Os filtros são por nome, cidade, categoria e data, e o banco dá conta disso.
 
-O que já está pronto e o que falta está no [README](../README.md#funcionalidades).
+As funcionalidades estão no [README](../README.md#what-it-does).

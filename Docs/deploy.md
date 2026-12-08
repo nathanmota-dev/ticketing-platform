@@ -3,7 +3,7 @@
 ## Resumo
 
 - O projeto é de portfólio. O deploy que fica no ar é o mais barato possível, só para quem visita o portfólio conseguir usar a API pelo front (que fica em outro repo).
-- A arquitetura completa do [README](../README.md#arquitetura) continua no código. O que muda entre os ambientes são **feature flags** lidas na subida da API.
+- A arquitetura completa do [README](../README.md#architecture) continua no código. O que muda entre os ambientes são **feature flags** lidas na subida da API.
 - Há **um só IaC (Terraform)** com dois perfis: `demo.tfvars` (o deploy que fica no ar) e `scale.tfvars` (a arquitetura completa, de exemplo ou para subir por algumas horas e rodar o teste de carga).
 - Em desenvolvimento nada muda: tudo roda no Docker Compose, e os testes de concorrência usam Testcontainers.
 
@@ -61,9 +61,10 @@ PR e outras branches não fazem deploy. Para rodar de novo sem commit, use *Run 
 Configuração, uma vez só (cria um token do Heroku e grava no secret `HEROKU_API_KEY` do repo):
 
 ```bash
-heroku authorizations:create -s write-protected -d "GitHub Actions" --short | gh secret set HEROKU_API_KEY
+heroku authorizations:create -s write-protected,identity -d "GitHub Actions" --short | gh secret set HEROKU_API_KEY
 ```
 
+- **O token precisa dos dois escopos.** O `write-protected` dá acesso ao app e às config vars, e o `identity`, aos dados da conta. Se o `git push` falhar com `Couldn't find that user`, confira os escopos do token.
 - **Deixe o *Automatic deploys* do painel do Heroku desligado.** Ele sobe o código por conta própria, sem esperar a migration.
 - **A migration roda com o código antigo ainda no ar.** Ela precisa ser compatível com ele: adicionar coluna é seguro; para remover ou renomear, suba antes o código que não usa mais a coluna.
 - **As config vars continuam manuais** (`heroku config:set`). Uma variável nova deve ir para o Heroku antes do merge do código que precisa dela.
